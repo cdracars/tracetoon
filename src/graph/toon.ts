@@ -37,7 +37,8 @@ export function toToon(sections: Section[], opts: { rowCap?: number } = {}): str
   const cap = opts.rowCap ?? Infinity;
   const out: string[] = [];
   for (const s of sections) {
-    const rows = s.rows.slice(0, cap);
+    // At most twelve source-bound disclosures. Never clip their scope away.
+    const rows = s.title === 'context' ? s.rows : s.rows.slice(0, cap);
     out.push(`${s.title}[${s.rows.length}]{${s.columns.join(',')}}:`);
     for (const r of rows) out.push(`  ${s.columns.map((c) => cell(r[c])).join(',')}`);
     if (s.rows.length > rows.length)

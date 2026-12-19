@@ -4,6 +4,7 @@
  * had before the graph) and says what is missing.
  */
 import type { ReleaseEvidence } from '../release/evidence.ts';
+import type { ContextEvidence } from '../workflow/contextEvidence.ts';
 import { existsSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { submission } from '../contribution/guidance.ts';
@@ -276,10 +277,11 @@ export function graphBriefParts(
   freshPass = false,
   /** A release run's evidence (release/evidence.ts `runRelease`). */
   release?: ReleaseEvidence,
+  context?: ContextEvidence,
 ): (BriefParts & { hunkLinks: Record<string, string[]> }) | undefined {
   try {
     return withGraph(graph, (g) =>
-      briefParts(g, { layout: release ? 'toon' : layout, freshPass, release }),
+      briefParts(g, { layout: release ? 'toon' : layout, freshPass, release, context }),
     );
   } catch {
     return undefined;
@@ -296,6 +298,7 @@ export function graphBrief(
     strict?: boolean;
     /** A release run's evidence: the brief lists the PRs it ships (always the toon layout). */
     release?: ReleaseEvidence;
+    context?: ContextEvidence;
   } = {},
 ): string | undefined {
   const rowCap = opts.rowCap ?? 60;
@@ -305,6 +308,7 @@ export function graphBrief(
         const { sections } = briefParts(g, {
           layout: 'neighborhood',
           freshPass: opts.freshPass,
+          context: opts.context,
         });
         const budget = briefBudget(opts.layout);
         // As long as the TOON brief of the same run, so the layouts compare at equal size.
@@ -317,7 +321,11 @@ export function graphBrief(
         return renderNeighborhood(sections, { budgetTokens: budget.tokens, targetChars });
       }).trimEnd();
     const sections = withGraph(graph, (g) =>
-      brief(g, { freshPass: opts.freshPass, release: opts.release }),
+      brief(g, {
+        freshPass: opts.freshPass,
+        release: opts.release,
+        context: opts.context,
+      }),
     );
     return toToon(sections, { rowCap }).trimEnd();
   } catch (e) {

@@ -8,6 +8,11 @@ instructions. These rules are for you: never copy their wording into the PR.
 
 ## Reading the brief
 
+- `context`: attributed disclosures, CE refs. Copy each `statement` exactly with
+  its own ref tag. They describe partial authoring history, a historical
+  receipt's limited applicability, or acceptance outside this evidence. They
+  are reported context, not observed execution or proof of code behavior.
+  They cannot replace Validation, V/R rows or a required check receipt.
 - `limits`: open points (kind `open`) and caveats (no pass after the last
   commit, a failed push or `gh` command, remote paths no run shows live).
   Turn each one that matters to a reviewer into a clause of your own, but
@@ -304,6 +309,61 @@ strips tags and lists untagged sentences and unknown refs.
   drafting process or what you did or didn't read ("I did not review these
   hunks", "this description does not claim to cover…"). Describe the change
   and its open points; leave out what you can't support.
+
+## Source-bound context (optional)
+
+An author or operator can supply `context-evidence.json` in the run directory.
+This is an input. Never edit generated brief rows to add evidence. No input
+keeps existing behavior. A malformed or stale input stops the command with a
+`CONTEXT_*` error code and an operation-specific `stage`.
+
+The version 1 shape is:
+
+```json
+{
+  "v": 1,
+  "run": "<this run id>",
+  "submissionSha256": "<objectHash of this run's submission.json>",
+  "notes": [
+    {
+      "id": "scope",
+      "kind": "partial-history",
+      "origin": "operator",
+      "source": {
+        "path": "context-sources/scope.json",
+        "sha256": "<SHA-256 of the exact source bytes>"
+      }
+    }
+  ]
+}
+```
+
+`submissionSha256` uses the existing `objectHash` convention, SHA-256 of
+`JSON.stringify` with CRLF normalized to LF. Use the parsed snapshot without
+changing its property order. Run identity and submission must match before a
+note can enter the brief. Keep original sources private and hash exact bytes;
+do not call a copied receipt a new execution. Hash agreement establishes byte
+identity, not the truth of the source's claims.
+
+Each note has a unique lowercase identifier and reports its actual origin,
+`author` or `operator`. It does not authenticate that identity. There are at
+most twelve notes. The closed kinds are `partial-history`,
+`historical-receipt`, and `acceptance-limit`. Only `acceptance-limit` has a
+`scope`, one of `runtime`, `deployment`, `human-review`, or `viewport`.
+Statements are fixed by the kind and origin; arbitrary note text and unknown
+fields are rejected. Historical receipt notes disclose source-byte
+applicability only. They do not qualify numeric totals, current execution or
+runtime acceptance.
+
+Sources must be regular non-symlink files directly inside the run's regular
+`context-sources` directory, with a simple filename of at most 100 characters.
+The input is bounded at 64 KiB and each source at 1 MiB. Review packets include
+the bounded input and verified hashes, not the private source contents. Do not
+put secrets or private directory names in source filenames. Changing, adding,
+removing or rebinding context invalidates its render and review. Refresh the
+brief and review through the normal workflow after an authorized input change.
+Context never changes native validation counts or closes the missing-check
+receipt gate.
 
 ## change-map.json (optional)
 

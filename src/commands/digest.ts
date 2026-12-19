@@ -1,4 +1,5 @@
 import { currentSessionId } from '../integrations/registry.ts';
+import { readContextEvidence } from '../workflow/contextEvidence.ts';
 import { releaseListing } from './release.ts';
 import { runRelease, saveRelease, RELEASE_FILE } from '../release/evidence.ts';
 import { createHash } from 'node:crypto';
@@ -178,7 +179,10 @@ export function digestCmd(
 ) {
   const { truth, matches, unreadable } =
     shared ??
-    scan(cwd, { base: opts.base ?? (opts.run ? storedBase(cwd, opts.run) : undefined), noGh: opts.offline });
+    scan(cwd, {
+      base: opts.base ?? (opts.run ? storedBase(cwd, opts.run) : undefined),
+      noGh: opts.offline,
+    });
   let layout;
   let search;
   try {
@@ -189,6 +193,8 @@ export function digestCmd(
   }
   const run = opts.run ? findRun(truth.stateDir, opts.run) : newRun(truth.stateDir);
   assertRunOwner(run, truth.toplevel, truth.head);
+  const captured = submissionSnapshot(truth);
+  const contextEvidence = readContextEvidence(run, captured);
   if (layout) saveRunLayout(run, layout);
   if (search) saveRunGraphSearch(run, search);
   collectReleaseEvidence(cwd, run, truth, opts);
@@ -291,7 +297,12 @@ export function digestCmd(
   let brief: string | undefined;
   try {
     brief = graph.graph
-      ? graphBrief(graph.graph, { layout: runLayout(run), strict: true, release: runRelease(run) })
+      ? graphBrief(graph.graph, {
+          layout: runLayout(run),
+          strict: true,
+          release: runRelease(run),
+          context: contextEvidence,
+        })
       : undefined;
   } catch (e) {
     // A brief that silently goes missing leaves the drafter without evidence.
@@ -300,7 +311,6 @@ export function digestCmd(
     );
   }
   writeFileSync(join(run.dir, 'evidence-notes.md'), evidenceNotes(full, brief), 'utf8');
-  const captured = submissionSnapshot(truth);
   writeJson(run, 'submission.json', captured);
   const ambiguous = digest.sessions.filter((s) => s.band === 'ambiguous');
   if (display)
@@ -406,7 +416,10 @@ export function contextCmd(
   // This PR's own earlier comic isn't history: a refresh keeps its genre instead.
   const history =
     config.comic !== 'off'
-      ? comicHistory(truth, { offline: opts.offline, ...(truth.pr ? { exclude: truth.pr.number } : {}) })
+      ? comicHistory(truth, {
+          offline: opts.offline,
+          ...(truth.pr ? { exclude: truth.pr.number } : {}),
+        })
       : [];
   const recent = history.slice(0, 5);
   const recentGenres = recent.flatMap((c) => (c.genre ? [c.genre] : []));
@@ -420,12 +433,19 @@ export function contextCmd(
     pinned: pinnedGenre,
     catalog,
     allowed: config.genres,
-    ...(typeof previousGenre === 'string' && previousGenre.trim() ? { keep: previousGenre } : {}),
+    ...(typeof previousGenre === 'string' && previousGenre.trim()
+      ? { keep: previousGenre }
+      : {}),
     recentMemes: recent.flatMap((c) => (c.meme ? [c.meme] : [])),
     recentLeads: recent.flatMap((c) => (c.lead ? [c.lead] : [])),
     history,
     // What the change is about, so a genre's staple offer can match it (staples.json topics).
-    prText: [truth.pr?.title, truth.pr?.body, ...truth.commits.map((c) => c.subject), ...truth.files.map((f) => f.path.replace(/[/._-]+/g, ' '))]
+    prText: [
+      truth.pr?.title,
+      truth.pr?.body,
+      ...truth.commits.map((c) => c.subject),
+      ...truth.files.map((f) => f.path.replace(/[/._-]+/g, ' ')),
+    ]
       .filter(Boolean)
       .join('\n')
       .slice(0, 20_000),
@@ -551,14 +571,28 @@ function collectReleaseEvidence(
   }
   if (opts.kind !== 'release')
     throw new UserError(`Unknown --kind "${opts.kind}": use pr or release.`);
-  const l = releaseListing(cwd, { since: opts.since, to: truth.mergeBase, offline: opts.offline });
-  saveRelease(run, { range: l.range, prs: l.prs, groups: l.groups, direct: l.direct, warnings: l.warnings });
+  const l = releaseListing(cwd, {
+    since: opts.since,
+    to: truth.mergeBase,
+    offline: opts.offline,
+  });
+  saveRelease(run, {
+    range: l.range,
+    prs: l.prs,
+    groups: l.groups,
+    direct: l.direct,
+    warnings: l.warnings,
+  });
 }
 
 /** A version-bump commit ("Prepare 1.2.0", "Release v2.0.0"): suggest a release run. */
-const RELEASE_SUBJECT = /^(?:prepare|release|bump(?: the)? version(?: to)?)\b.*\bv?\d+\.\d+\.\d+/i;
+const RELEASE_SUBJECT =
+  /^(?:prepare|release|bump(?: the)? version(?: to)?)\b.*\bv?\d+\.\d+\.\d+/i;
 
-export function releaseHint(commits: { subject: string }[], run: string): string | undefined {
+export function releaseHint(
+  commits: { subject: string }[],
+  run: string,
+): string | undefined {
   const c = commits.find((x) => RELEASE_SUBJECT.test(x.subject));
   return c
     ? `This looks like a release PR ("${c.subject}"): to describe it from the pull requests it ships rather than this session, prepare again with \`--kind release --run ${run}\` (add \`--since <tag>\` if the previous release has no version tag).`
@@ -616,14 +650,14 @@ export function graphNext(
   const review = handBack
     ? handBack
     : drafterComic && tracetoonReview
-    ? `start BOTH ${reviewRunAll} and ${drafterComic} at the same time: ${PARALLEL_RULE[as!.host]}. When both have exited, ${onePass}`
-    : tracetoonReview
-    ? `${reviewRunAll.replace(/\)$/, `; ${BLOCKING_RULE})`)}; ${onePass}`
-    : !enforced
-      ? `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); one fresh independent reviewer (not a fork) gets review-packet.md plus references/reviewer-lean.md and writes review-findings.json; \`tracetoon review import --run ${run} --agent-id <its id>\`; one correction round, then ${recheckStep(run, plan)}`
-      : plan.lenses.length
-        ? `finish writes one packet per lens ${plan.lenses.join(', ')} (\`tracetoon review-packet --lean --lens <lens> --run ${run}\`)${requiredPasses(plan) > plan.lenses.length ? ' and review-packet.md' : ''}; start one fresh reviewer per lens${requiredPasses(plan) > plan.lenses.length ? ` and ${requiredPasses(plan) - plan.lenses.length} general reviewer(s) (review-packet.md)` : ''} IN PARALLEL (all in one message; Claude Code: foreground Agent calls, never run_in_background, and don't end the turn until they return)${settings} (packet plus references/reviewer-lens-<lens>.md); import each with \`tracetoon review import --run ${run} --lens <lens> --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`
-        : `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); ${requiredPasses(plan)} fresh reviewer pass(es), each a NEW reviewer${settings} (packet plus references/reviewer-lean.md)${requiredPasses(plan) > 1 ? ', all started in one message' : ''}; import each with \`tracetoon review import --run ${run} --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`;
+      ? `start BOTH ${reviewRunAll} and ${drafterComic} at the same time: ${PARALLEL_RULE[as!.host]}. When both have exited, ${onePass}`
+      : tracetoonReview
+        ? `${reviewRunAll.replace(/\)$/, `; ${BLOCKING_RULE})`)}; ${onePass}`
+        : !enforced
+          ? `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); one fresh independent reviewer (not a fork) gets review-packet.md plus references/reviewer-lean.md and writes review-findings.json; \`tracetoon review import --run ${run} --agent-id <its id>\`; one correction round, then ${recheckStep(run, plan)}`
+          : plan.lenses.length
+            ? `finish writes one packet per lens ${plan.lenses.join(', ')} (\`tracetoon review-packet --lean --lens <lens> --run ${run}\`)${requiredPasses(plan) > plan.lenses.length ? ' and review-packet.md' : ''}; start one fresh reviewer per lens${requiredPasses(plan) > plan.lenses.length ? ` and ${requiredPasses(plan) - plan.lenses.length} general reviewer(s) (review-packet.md)` : ''} IN PARALLEL (all in one message; Claude Code: foreground Agent calls, never run_in_background, and don't end the turn until they return)${settings} (packet plus references/reviewer-lens-<lens>.md); import each with \`tracetoon review import --run ${run} --lens <lens> --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`
+            : `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); ${requiredPasses(plan)} fresh reviewer pass(es), each a NEW reviewer${settings} (packet plus references/reviewer-lean.md)${requiredPasses(plan) > 1 ? ', all started in one message' : ''}; import each with \`tracetoon review import --run ${run} --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`;
   const opening = as
     ? `You draft title.txt and body.md in the run folder from the evidence brief (at the end of this packet; \`tracetoon query brief --run ${run}\` prints it again) and the patch.`
     : `take the reviewed brief path (SKILL step 2b): draft title.txt and body.md yourself from the evidence brief (\`tracetoon query brief --run ${run}\`) and the patch.`;
@@ -765,10 +799,16 @@ export function prepareCmd(cwd: string, given: DigestOpts & PlanOptions) {
     drafterPath = join(prepared.run.dir, DRAFTER_PACKET);
     writeFileSync(
       drafterPath,
-      drafterPacket(paths, graphNext(prepared.run.id, plan, comic, { role: 'drafter', host }, isRelease), prepared.brief!),
+      drafterPacket(
+        paths,
+        graphNext(prepared.run.id, plan, comic, { role: 'drafter', host }, isRelease),
+        prepared.brief!,
+      ),
       'utf8',
     );
-    const drafterEffort = resolveDrafterEffort((opts as { drafterEffort?: unknown }).drafterEffort);
+    const drafterEffort = resolveDrafterEffort(
+      (opts as { drafterEffort?: unknown }).drafterEffort,
+    );
     writeJson(prepared.run, DRAFTER_FILE, {
       v: 1,
       host,

@@ -4,6 +4,7 @@
  * compact. Results are sections of rows, printed as TOON by `tracetoon query`.
  */
 import { GraphError, type GraphEngine } from './engine.ts';
+import type { ContextEvidence } from '../workflow/contextEvidence.ts';
 import { shownCommand } from './briefRender.ts';
 import { COULD_NOT_RUN, TIMED_OUT } from '../trace/types.ts';
 import { SCHEMA_DOC } from './model.ts';
@@ -18,7 +19,11 @@ import {
 } from './runHistory.ts';
 import { fileRole as pathRole } from '../digest/build.ts';
 import { PROSE_FILE } from './build.ts';
-import { releaseDoNotSay, releaseSections, type ReleaseEvidence } from '../release/evidence.ts';
+import {
+  releaseDoNotSay,
+  releaseSections,
+  type ReleaseEvidence,
+} from '../release/evidence.ts';
 import { isNeighborhood, type BriefLayout } from './layout.ts';
 import { addSearchEvidence, fillSearchLinks } from './searchBrief.ts';
 import { markCommitValues } from './codeEvidence.ts';
@@ -1597,7 +1602,11 @@ export function behaviorRows(
 
 export function brief(
   g: GraphEngine,
-  opts: { freshPass?: boolean; release?: ReleaseEvidence } = {},
+  opts: {
+    freshPass?: boolean;
+    release?: ReleaseEvidence;
+    context?: ContextEvidence;
+  } = {},
 ): Section[] {
   return briefParts(g, opts).sections;
 }
@@ -1619,6 +1628,7 @@ export function briefParts(
     freshPass?: boolean;
     /** A release run's evidence (`prepare --kind release`): the PRs it ships. */
     release?: ReleaseEvidence;
+    context?: ContextEvidence;
   } = {},
 ): {
   sections: Section[];
@@ -2638,6 +2648,15 @@ export function briefParts(
       if (String(r.kind).startsWith('goal'))
         r.kind = String(r.kind).replace(/^goal(?:; )?/, '') || 'context';
   }
+  // Keep the legacy positional sections unchanged before adding context.
+  if (opts.context)
+    sections.unshift(
+      section(
+        'context',
+        ['ref', 'kind', 'origin', 'statement', 'source', 'sourceSha256'],
+        opts.context.rows,
+      ),
+    );
   // Key code lines under commit sentences, and commit-vs-code doNotSay rows.
   addSearchEvidence(g, sections, hunkLinks, { codeCells: !isNeighborhood(opts.layout) });
   // A number or name only the commit message states (no added line holds it).

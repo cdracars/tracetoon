@@ -1,5 +1,13 @@
-import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setDefaultTimeout,
+  test,
+} from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { findingsAgentId, parseFindings } from '../src/contribution/leanReview.ts';
@@ -7,6 +15,7 @@ import { newWordShare, withoutComic } from '../src/workflow/rebind.ts';
 import { pageScript } from './pageScript.ts';
 import { BLOCKING_RULE } from '../src/commands/finish.ts';
 import { graphNext } from '../src/commands/digest.ts';
+import { objectHash } from '../src/contribution/guidance.ts';
 import { lifecycle } from '../src/hook/lifecycle.ts';
 import { repository, tasks } from '../src/workflow/state.ts';
 import { readLocal, writeLocal } from '../src/util/localJson.ts';
@@ -35,28 +44,37 @@ afterEach(() => {
 });
 const env = () => ({ ...process.env, CI: '', TRACETOON: '1' });
 function cli(root: string, args: string[], json = true) {
-  const result = spawnSync(process.execPath, [CLI, ...(json ? ['--json'] : []), ...args], {
-    cwd: root,
-    encoding: 'utf8',
-    env: {
-      ...env(),
-      CLAUDE_CONFIG_DIR: join(dirname(config), 'claude'),
-      CODEX_HOME: join(dirname(config), 'codex'),
-      GEMINI_HOME: join(dirname(config), 'gemini'),
-      TRACETOON_GH_SCRIPT: resolve(import.meta.dir, 'fake-gh.ts'),
-      FAKE_GH_STATE: join(dirname(config), 'gh-state.json'),
-      CODEX_THREAD_ID: '',
-      CLAUDE_CODE_SESSION_ID: '',
-      CLAUDE_SESSION_ID: '',
+  const result = spawnSync(
+    process.execPath,
+    [CLI, ...(json ? ['--json'] : []), ...args],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...env(),
+        CLAUDE_CONFIG_DIR: join(dirname(config), 'claude'),
+        CODEX_HOME: join(dirname(config), 'codex'),
+        GEMINI_HOME: join(dirname(config), 'gemini'),
+        TRACETOON_GH_SCRIPT: resolve(import.meta.dir, 'fake-gh.ts'),
+        FAKE_GH_STATE: join(dirname(config), 'gh-state.json'),
+        CODEX_THREAD_ID: '',
+        CLAUDE_CODE_SESSION_ID: '',
+        CLAUDE_SESSION_ID: '',
+      },
     },
-  });
+  );
   let parsed: any;
   try {
     parsed = JSON.parse(result.stdout);
   } catch {
     parsed = { error: result.stderr || result.stdout };
   }
-  return { code: result.status, json: parsed, stdout: result.stdout, stderr: result.stderr };
+  return {
+    code: result.status,
+    json: parsed,
+    stdout: result.stdout,
+    stderr: result.stderr,
+  };
 }
 function ok(root: string, ...args: string[]) {
   const r = cli(root, args);
@@ -154,15 +172,78 @@ describe('a run that already posted its PR', () => {
     ok(repo.root, 'digest', '--offline');
     const ctx = ok(repo.root, 'context', '--offline');
     const run = findRun(repository(repo.root).stateDir, ctx.run);
-    writeFileSync(join(run.dir, 'body.md'), 'The greeting uses the given name.\n\nSee src/greet.ts.\n');
+    writeFileSync(
+      join(run.dir, 'body.md'),
+      'The greeting uses the given name.\n\nSee src/greet.ts.\n',
+    );
     writeFileSync(join(run.dir, 'title.txt'), 'Greet by name');
     return { repo, run };
   }
 
+  test('digest, query and render share context, and publish rejects a changed context', () => {
+    const { repo, run } = plainRun();
+    mkdirSync(join(run.dir, 'context-sources'));
+    const source = '{"partial":true}\n';
+    writeFileSync(join(run.dir, 'context-sources/scope.json'), source);
+    const context = {
+      v: 1,
+      run: run.id,
+      submissionSha256: objectHash(readLocal(join(run.dir, 'submission.json'))),
+      notes: [
+        {
+          id: 'scope',
+          kind: 'partial-history',
+          origin: 'operator',
+          source: {
+            path: 'context-sources/scope.json',
+            sha256: createHash('sha256').update(source).digest('hex'),
+          },
+        },
+      ],
+    };
+    writeLocal(join(run.dir, 'context-evidence.json'), context);
+    ok(repo.root, 'digest', '--run', run.id, '--offline');
+    ok(repo.root, 'context', '--run', run.id, '--offline');
+    const statement =
+      'The operator reports that this description uses only part of the authoring history.';
+    for (const layout of ['toon', 'neighborhood', 'neighborhood-wide']) {
+      const query = ok(repo.root, 'query', 'brief', '--run', run.id, '--layout', layout);
+      expect(
+        query.sections.find((s: { title: string }) => s.title === 'context').rows[0]
+          .statement,
+      ).toBe(statement);
+    }
+    expect(readFileSync(join(run.dir, 'evidence-notes.md'), 'utf8')).toContain(statement);
+    writeFileSync(
+      join(run.dir, 'body.md'),
+      `${statement} [CE1]\n\n<!-- tracetoon:validation -->\n`,
+    );
+    const approval = ok(repo.root, 'render', '--run', run.id, '--no-comic', '--lean');
+    const review = readLocal<{ contextEvidenceSha256: string; artifacts: string[] }>(
+      join(run.dir, 'review-input.json'),
+    )!;
+    expect(review.contextEvidenceSha256).toBe(approval.contextEvidenceSha256);
+    expect(review.artifacts).toContain('context-evidence.json');
+    expect(review.artifacts).not.toContain('context-sources/scope.json');
+    context.notes[0]!.origin = 'author';
+    writeLocal(join(run.dir, 'context-evidence.json'), context);
+    const refused = cli(repo.root, ['publish', '--run', run.id, '--dry-run']);
+    expect(refused.code).toBe(1);
+    expect(refused.json).toMatchObject({
+      errorCode: 'CONTEXT_CHANGED',
+      stage: 'context.freshness',
+    });
+    expect(existsSync(join(run.dir, 'published.json'))).toBe(false);
+  });
+
   test('publishing it again updates that PR instead of stopping at PR_EXISTS', () => {
     const { repo, run } = plainRun();
     ok(repo.root, 'render', '--run', run.id, '--no-comic', '--lean');
-    const first = cli(repo.root, ['publish', '--run', run.id, '--no-review', '--accept-open'], false);
+    const first = cli(
+      repo.root,
+      ['publish', '--run', run.id, '--no-review', '--accept-open'],
+      false,
+    );
     expect(first.stdout + first.stderr).toContain('pull/7');
     expect(first.code).toBe(0);
     // The run is edited and rendered again; its context still says no PR exists.
@@ -173,7 +254,11 @@ describe('a run that already posted its PR', () => {
     );
     const again = ok(repo.root, 'render', '--run', run.id, '--no-comic', '--lean');
     expect(again.mode).toBe('edit');
-    const second = cli(repo.root, ['publish', '--run', run.id, '--no-review', '--accept-open'], false);
+    const second = cli(
+      repo.root,
+      ['publish', '--run', run.id, '--no-review', '--accept-open'],
+      false,
+    );
     expect(second.stdout + second.stderr).not.toContain('already exists');
     expect(second.code).toBe(0);
     expect(second.stdout).toContain('updated PR');
@@ -197,7 +282,13 @@ describe('a run that already posted its PR', () => {
         },
       ]),
     );
-    const refused = cli(repo.root, ['publish', '--run', run.id, '--no-review', '--accept-open']);
+    const refused = cli(repo.root, [
+      'publish',
+      '--run',
+      run.id,
+      '--no-review',
+      '--accept-open',
+    ]);
     expect(refused.json.error).toContain('A PR already exists for this branch');
   });
 });
@@ -207,7 +298,8 @@ describe('review import agent id', () => {
     const file = { v: 1, reviewer: { agentId: null }, findings: [] };
     expect(() => parseFindings(structuredClone(file))).toThrow('"reviewer" must be');
     expect(
-      parseFindings(structuredClone(file), { agentId: 'a1b2c3' }).findings.reviewer.agentId,
+      parseFindings(structuredClone(file), { agentId: 'a1b2c3' }).findings.reviewer
+        .agentId,
     ).toBe('a1b2c3');
     expect(
       parseFindings({ v: 1, findings: [] }, { agentId: 'a1b2c3' }).findings.reviewer
@@ -216,7 +308,10 @@ describe('review import agent id', () => {
     expect(findingsAgentId({ reviewer: { agent_id: 'x9y8' } })).toBe('x9y8');
     expect(findingsAgentId({ agentId: 'z7', reviewer: { agentId: '' } })).toBe('z7');
     expect(findingsAgentId({ reviewer: { agentId: 'unknown' } })).toBeUndefined();
-    expect(parseFindings({ v: 1, reviewer: { id: 'q1w2' }, findings: [] }).findings.reviewer.agentId).toBe('q1w2');
+    expect(
+      parseFindings({ v: 1, reviewer: { id: 'q1w2' }, findings: [] }).findings.reviewer
+        .agentId,
+    ).toBe('q1w2');
   });
 });
 
@@ -239,7 +334,17 @@ describe('finish and publish rebind', () => {
       ],
     });
     ok(repo.root, 'finish', '--run', run.id);
-    ok(repo.root, 'review', 'import', '--run', run.id, '--agent-id', 'a7c3e19f2b', '--reviewer-model', 'sonnet');
+    ok(
+      repo.root,
+      'review',
+      'import',
+      '--run',
+      run.id,
+      '--agent-id',
+      'a7c3e19f2b',
+      '--reviewer-model',
+      'sonnet',
+    );
     const again = ok(repo.root, 'finish', '--run', run.id);
     expect(again.merged).toBe(1);
     expect(again.next).toBe(`tracetoon publish --run ${run.id}`);
@@ -272,7 +377,7 @@ describe('finish and publish rebind', () => {
     // The correction round, then a plain render (no rebind): review is stale.
     writeFileSync(
       join(run.dir, 'body.md'),
-      "The greeting uses the given name, or says hello when there is none.\n\nIt previously only said hello.\n\nSee src/greet.ts.\n",
+      'The greeting uses the given name, or says hello when there is none.\n\nIt previously only said hello.\n\nSee src/greet.ts.\n',
     );
     const rendered = ok(repo.root, 'render', '--run', run.id, '--no-comic');
     expect(rendered.contributionReview.status).toBe('stale');
@@ -285,7 +390,7 @@ describe('finish and publish rebind', () => {
     // Stale again after another plain render; publish binds and renders itself.
     writeFileSync(
       join(run.dir, 'body.md'),
-      "The greeting uses the given name, or says hello when no name is given.\n\nIt previously only said hello.\n\nSee src/greet.ts.\n",
+      'The greeting uses the given name, or says hello when no name is given.\n\nIt previously only said hello.\n\nSee src/greet.ts.\n',
     );
     ok(repo.root, 'render', '--run', run.id, '--no-comic');
     const published = cli(repo.root, ['publish', '--run', run.id], false);
@@ -381,7 +486,7 @@ describe('finish and publish rebind', () => {
     // The correction round, while comic run draws the comic beside the reviews.
     writeFileSync(
       join(run.dir, 'body.md'),
-      "The greeting uses the given name, or says hello when there is none.\n\nIt previously only said hello.\n\nSee src/greet.ts.\n",
+      'The greeting uses the given name, or says hello when there is none.\n\nIt previously only said hello.\n\nSee src/greet.ts.\n',
     );
     writeFileSync(join(run.dir, 'comic.json'), JSON.stringify(pageScript()));
     mkdirSync(join(run.dir, 'out'), { recursive: true });
@@ -390,12 +495,16 @@ describe('finish and publish rebind', () => {
     const text = cli(repo.root, ['finish', '--run', run.id], false);
     expect(text.stdout + text.stderr).not.toContain('of the description is new');
     expect(text.stdout).toContain('bound the review to this render');
-    expect(readFileSync(join(run.dir, 'final-body.md'), 'utf8')).toContain('Comic transcript');
+    expect(readFileSync(join(run.dir, 'final-body.md'), 'utf8')).toContain(
+      'Comic transcript',
+    );
     // Prose that really grew past the review still refuses.
     expect(
       newWordShare(
         'a b c d',
-        withoutComic(`a b c d\n\n<p align="center"><img src="{{tracetoon:comic-src}}" alt="x y z" width="760"></p>\n\n<details>\n<summary>Comic transcript</summary>\n\n1. q r s t\n\n</details>`),
+        withoutComic(
+          `a b c d\n\n<p align="center"><img src="{{tracetoon:comic-src}}" alt="x y z" width="760"></p>\n\n<details>\n<summary>Comic transcript</summary>\n\n1. q r s t\n\n</details>`,
+        ),
       ),
     ).toBe(0);
   });

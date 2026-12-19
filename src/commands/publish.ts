@@ -20,6 +20,7 @@ import {
   type ReviewPass,
 } from '../contribution/reviewPlan.ts';
 import { createHash } from 'node:crypto';
+import { readContextEvidence } from '../workflow/contextEvidence.ts';
 import {
   contributionPolicy,
   loadGuidance,
@@ -197,6 +198,7 @@ export interface Approval {
   /** Managed tasks bind validation and the public worktree to the render. */
   workspaceFingerprint?: string;
   checksSha?: string;
+  contextEvidenceSha256?: string;
   originSha?: string;
   code: string;
   title: string;
@@ -230,7 +232,7 @@ export interface Approval {
 const sha = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex');
 const codeFor = (approval: Approval, body: string) =>
   approvalCode(
-    `${approval.title}\n\0${body}\n\0${approval.comicSha ?? ''}\n\0${objectHash({ submission: approval.submission, head: approval.head, base: approval.base, mode: approval.mode, prNumber: approval.prNumber, ...(approval.repo ? { repo: approval.repo } : {}), ...(approval.workspaceFingerprint ? { workspaceFingerprint: approval.workspaceFingerprint, checksSha: approval.checksSha, originSha: approval.originSha } : {}) })}`,
+    `${approval.title}\n\0${body}\n\0${approval.comicSha ?? ''}\n\0${objectHash({ submission: approval.submission, head: approval.head, base: approval.base, mode: approval.mode, prNumber: approval.prNumber, ...(approval.repo ? { repo: approval.repo } : {}), ...(approval.contextEvidenceSha256 ? { contextEvidenceSha256: approval.contextEvidenceSha256 } : {}), ...(approval.workspaceFingerprint ? { workspaceFingerprint: approval.workspaceFingerprint, checksSha: approval.checksSha, originSha: approval.originSha } : {}) })}`,
   );
 
 /**
@@ -460,6 +462,7 @@ export function renderCmd(cwd: string, opts: RenderOpts): Approval {
     throw new UserError(
       `The digest needs refreshing for the current code. Run tracetoon digest --run ${run.id}, then context, update the description, and render again.`,
     );
+  const contextEvidence = readContextEvidence(run, captured);
   const packet = researchPacket(truth, ctx.contribution?.offline ?? false);
   const guidance = loadGuidance(run, truth.toplevel, packet.request);
   const composition = contributionPolicy(ctx.aiPolicy, guidance);
@@ -473,7 +476,13 @@ export function renderCmd(cwd: string, opts: RenderOpts): Approval {
   // A check that passed on the submitted content retires "no pass after the last commit".
   const freshPass = passOnSubmittedContent(run, truth.toplevel);
   const parts = storedGraph
-    ? graphBriefParts(storedGraph, runLayout(run), freshPass, runRelease(run))
+    ? graphBriefParts(
+        storedGraph,
+        runLayout(run),
+        freshPass,
+        runRelease(run),
+        contextEvidence,
+      )
     : undefined;
   // A fresh check that failed: a pinned toolchain other than the one here may be why.
   if (
@@ -608,6 +617,7 @@ export function renderCmd(cwd: string, opts: RenderOpts): Approval {
     title,
     bodySha: sha(body),
     sourceSha: sha(bodyMd),
+    ...(contextEvidence ? { contextEvidenceSha256: contextEvidence.sha256 } : {}),
     comicSha,
     comicFile: comic?.path,
     findings,
@@ -659,6 +669,12 @@ export function renderCmd(cwd: string, opts: RenderOpts): Approval {
     diffSha256: packet.request.diffSha256,
     headSha: packet.request.headSha,
     authorText: readText(run, 'author.md'),
+    ...(contextEvidence
+      ? {
+          contextEvidenceSha256: contextEvidence.sha256,
+          contextArtifacts: contextEvidence.artifacts,
+        }
+      : {}),
     comicSha256: comicSha,
     changeMap: changeMapRaw !== undefined,
     ...(changeMapRaw !== undefined ? { changeMapSha256: objectHash(changeMapRaw) } : {}),
@@ -736,7 +752,12 @@ export function renderCmd(cwd: string, opts: RenderOpts): Approval {
   const outline = evidenceNotes(
     readJson<TraceDigest>(run, 'digest-full.json') ?? digest,
     storedGraph
-      ? graphBrief(storedGraph, { layout: runLayout(run), freshPass, release: runRelease(run) })
+      ? graphBrief(storedGraph, {
+          layout: runLayout(run),
+          freshPass,
+          release: runRelease(run),
+          context: contextEvidence,
+        })
       : undefined,
   );
   writeFileSync(join(run.dir, 'evidence-notes.md'), outline, 'utf8');

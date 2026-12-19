@@ -191,6 +191,8 @@ export interface ReviewInput {
   fullDigestSha256?: string;
   changeMapSha256?: string;
   codeSourcesSha256?: string;
+  /** Source-bound disclosures, never native check receipts. */
+  contextEvidenceSha256?: string;
   /** Present on new comic renders; absent on legacy packets and comic-free PRs. */
   comic?: { imagePath: string; scriptPath: string; panelCount: number };
   /**

@@ -36,6 +36,8 @@ export function reviewInput(input: {
   changeMap?: boolean;
   changeMapSha256?: string;
   codeSourcesSha256?: string;
+  contextEvidenceSha256?: string;
+  contextArtifacts?: string[];
   graphLeads?: ReviewInput['graphLeads'];
 }): ReviewInput {
   const { generatedAt: _time, ...digest } = input.digest;
@@ -54,6 +56,9 @@ export function reviewInput(input: {
     ...(input.fullDigest ? { fullDigestSha256: objectHash(fullDigest) } : {}),
     ...(input.changeMapSha256 ? { changeMapSha256: input.changeMapSha256 } : {}),
     ...(input.codeSourcesSha256 ? { codeSourcesSha256: input.codeSourcesSha256 } : {}),
+    ...(input.contextEvidenceSha256
+      ? { contextEvidenceSha256: input.contextEvidenceSha256 }
+      : {}),
     ...(input.comic ? { comic: input.comic } : {}),
     ...(input.graphLeads
       ? {
@@ -81,6 +86,7 @@ export function reviewInput(input: {
       'approval.json',
       ...(input.changeMap ? ['change-map.json'] : []),
       ...(input.codeSourcesSha256 ? ['source-evidence.json'] : []),
+      ...(input.contextArtifacts ?? []),
       ...(input.graphLeads ? ['evidence-graph.json'] : []),
       ...(input.comic
         ? ['comic-observation-input.json', input.comic.imagePath, input.comic.scriptPath]

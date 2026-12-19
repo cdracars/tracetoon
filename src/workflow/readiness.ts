@@ -10,6 +10,8 @@ import { git } from '../util/exec.ts';
 import { objectHash } from '../contribution/guidance.ts';
 import type { ReviewInput } from '../contribution/types.ts';
 import type { TraceDigest } from '../digest/build.ts';
+import { assertContextFresh } from './contextEvidence.ts';
+import { UserError } from '../commands/output.ts';
 const originHash = (root: string) =>
   createHash('sha256')
     .update(git(root, ['remote', 'get-url', 'origin']).stdout.trim())
@@ -21,10 +23,17 @@ export const fileHash = (run: Run, name: string) =>
     .digest('hex');
 
 function renderProblem(run: Run, approval: Approval): string | undefined {
+  // Outside the legacy artifact catch: preserve structured context failures.
+  assertContextFresh(run, approval.contextEvidenceSha256);
   try {
     if (fileHash(run, 'final-body.md') !== approval.bodySha)
       return 'The rendered description changed; render and review it again.';
     const packet = readJson<ReviewInput>(run, 'review-input.json');
+    if (packet?.contextEvidenceSha256 !== approval.contextEvidenceSha256)
+      throw new UserError('The reviewed context does not match this render.', 1, {
+        code: 'CONTEXT_REVIEW_MISMATCH',
+        stage: 'context.review.freshness',
+      });
     if (
       !packet ||
       packet.title !== approval.title ||
@@ -50,7 +59,8 @@ function renderProblem(run: Run, approval: Approval): string | undefined {
         approval.comicSha
     )
       return 'The comic changed; render and review it again.';
-  } catch {
+  } catch (e) {
+    if (e instanceof UserError) throw e;
     return 'A rendered artifact is missing; render again.';
   }
 }

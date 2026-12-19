@@ -7,6 +7,7 @@
  * bookkeeping itself when it is safe:
  *
  * - the plan's recheck is `none`;
+ * - every counted pass reviewed the exact current source-bound context;
  * - body.md is what the last render froze (no unrendered edits slip in);
  * - every imported pass reviewed the same code tree (or, for passes imported
  *   before trees were recorded, the same diff) as the render; a branch whose
@@ -24,10 +25,12 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Run } from '../run.ts';
 import { readJson, writeJson } from '../run.ts';
+import { assertContextFresh } from './contextEvidence.ts';
+import { UserError } from '../commands/output.ts';
 import { objectHash } from '../contribution/guidance.ts';
 import { loadReviewPlan, planMissing, planRecheck } from '../contribution/reviewPlan.ts';
 import {
-  importLeanReview,
+  prepareLeanReviewRebind,
   loadPasses,
   PASSES_FILE,
   treeOf,
@@ -39,20 +42,22 @@ export const SUPERSEDED_FILE = 'review-passes-superseded.json';
 
 /**
  * The imported passes split by whether they reviewed the code the last render
- * shows: the same tree, or (for passes imported before trees were recorded)
+ * shows, with the exact current context: the same tree, or (for older passes)
  * the same diff. Undefined when the last render wrote no review input.
  */
 export function passesByCode(
   run: Run,
   root: string,
 ): { current: StoredPass[]; earlier: StoredPass[] } | undefined {
-  const input = readJson<{ headSha?: string; diffSha256?: string }>(
-    run,
-    'review-input.json',
-  );
+  const input = readJson<{
+    headSha?: string;
+    diffSha256?: string;
+    contextEvidenceSha256?: string;
+  }>(run, 'review-input.json');
   if (!input?.headSha) return undefined;
   const tree = treeOf(root, input.headSha);
   const onCode = (p: StoredPass) =>
+    p.contextEvidenceSha256 === input.contextEvidenceSha256 &&
     !!(
       (p.treeSha && tree && p.treeSha === tree) ||
       (!p.treeSha && p.diffSha256 && p.diffSha256 === input.diffSha256)
@@ -130,14 +135,28 @@ export function rebindProblem(
     return 'body.md changed after the last render';
   const passes = loadPasses(run);
   if (!passes.length) return 'no reviewer pass has been imported';
-  const input = readJson<{ headSha?: string; diffSha256?: string; body?: string }>(
-    run,
-    'review-input.json',
-  );
+  const input = readJson<{
+    headSha?: string;
+    diffSha256?: string;
+    body?: string;
+    contextEvidenceSha256?: string;
+  }>(run, 'review-input.json');
   if (!input?.headSha) return 'the last render wrote no review input';
+  assertContextFresh(run, input.contextEvidenceSha256);
   const { current, earlier } = passesByCode(run, root)!;
   if (earlier.length) {
-    const first = `reviewer pass ${earlier[0]!.pass} reviewed different code`;
+    const contextChanged = earlier.some(
+      (pass) => pass.contextEvidenceSha256 !== input.contextEvidenceSha256,
+    );
+    if (contextChanged && (!current.length || planMissing(plan, current).length))
+      throw new UserError('The current context needs fresh reviewer passes.', 1, {
+        code: 'CONTEXT_REVIEW_REBIND_MISMATCH',
+        stage: 'context.review.rebind',
+      });
+    const first =
+      earlier[0]!.contextEvidenceSha256 !== input.contextEvidenceSha256
+        ? `reviewer pass ${earlier[0]!.pass} reviewed different context`
+        : `reviewer pass ${earlier[0]!.pass} reviewed different code`;
     if (!current.length) return first;
     // Fresh passes on the current code replace the earlier ones only when
     // they meet the review plan by themselves.
@@ -165,14 +184,36 @@ export function rebindProblem(
  * (`review import --rebind`); the caller renders again afterwards.
  */
 export function rebindReview(run: Run, root: string): void {
+  const input = readJson<{ contextEvidenceSha256?: string }>(run, 'review-input.json');
+  assertContextFresh(run, input?.contextEvidenceSha256);
   const split = passesByCode(run, root);
+  if (
+    split?.earlier.some(
+      (p) => p.contextEvidenceSha256 !== input?.contextEvidenceSha256,
+    ) &&
+    (!split.current.length || planMissing(loadReviewPlan(run), split.current).length)
+  )
+    throw new UserError(
+      'The current context has not received the required fresh reviews.',
+      1,
+      {
+        code: 'CONTEXT_REVIEW_REBIND_MISMATCH',
+        stage: 'context.review.rebind',
+      },
+    );
+  const superseding = !!(split?.earlier.length && split.current.length);
+  const commit = prepareLeanReviewRebind(
+    run,
+    root,
+    superseding ? split!.current : loadPasses(run),
+  );
   if (split?.earlier.length && split.current.length) {
     // Superseded passes stay on record, outside the passes the review uses.
     const kept = readJson<{ passes?: StoredPass[] }>(run, SUPERSEDED_FILE)?.passes ?? [];
     writeJson(run, SUPERSEDED_FILE, { v: 1, passes: [...kept, ...split.earlier] });
     writeJson(run, PASSES_FILE, { v: 1, passes: split.current });
   }
-  importLeanReview(run, root, { rebind: true });
+  commit();
 }
 
 /** body.md as it is now, if any. */

@@ -10,7 +10,11 @@
  *
  * The checks are advisory; the text is deterministic.
  */
-import { CONTRIBUTORS_MARKER, contributors, contributorsLine } from '../release/evidence.ts';
+import {
+  CONTRIBUTORS_MARKER,
+  contributors,
+  contributorsLine,
+} from '../release/evidence.ts';
 import type { Section } from './queries.ts';
 import { existingSymbols, housekeepingOverclaim } from './doNotSay.ts';
 import { wordsOf } from './codeEvidence.ts';
@@ -730,6 +734,7 @@ export function applyBrief(body: string, b: BriefParts | undefined): BriefApplie
   const validationClaims: string[] = [];
   const unbackedNames: BriefApplied['unbackedNames'] = [];
   const rows = refTexts(b);
+  const contextRows = rowsOf(b, 'context');
   // A release PR's title or summary can carry result words ("Fix a failing
   // test"): restating it, cited to that PR or its group, is not a run claim.
   const releaseRows = [...rowsOf(b, 'releasedPrs'), ...rowsOf(b, 'releaseGroups')];
@@ -743,7 +748,11 @@ export function applyBrief(body: string, b: BriefParts | undefined): BriefApplie
       .flatMap((r) => (r.prs as unknown[]).map(String));
     return releaseRows
       .filter((r) => refs.includes(String(r.ref)) || groupPrs.includes(String(r.ref)))
-      .some((r) => `${String(r.title ?? '')} ${String(r.summary ?? '')}`.toLowerCase().includes(said));
+      .some((r) =>
+        `${String(r.title ?? '')} ${String(r.summary ?? '')}`
+          .toLowerCase()
+          .includes(said),
+      );
   };
   for (const unit of proseUnits(body)) {
     const found = [...unit.matchAll(TAG)];
@@ -755,6 +764,20 @@ export function applyBrief(body: string, b: BriefParts | undefined): BriefApplie
       continue;
     }
     const refs = found.flatMap((m) => tagRefs(m[1]!));
+    const contextRefs = refs.filter((r) => /^CE\d+$/.test(r));
+    if (
+      contextRefs.length &&
+      !(
+        refs.length === 1 &&
+        contextRows.some((r) => r.ref === refs[0] && r.statement === clean)
+      )
+    )
+      flags.push({
+        sentence: clean,
+        severity: 'fix',
+        problem:
+          'a context ref supports only its exact attributed disclosure, never a result or code-behavior claim.',
+      });
     // Cited only to commit messages: the PR author's own words. A result or
     // reason they wrote there may be stated; it never blocks, and an
     // unattributed one only asks to say it comes from the commit message.
@@ -1010,6 +1033,9 @@ export function applyBrief(body: string, b: BriefParts | undefined): BriefApplie
     });
   };
   const uncovered: string[] = [];
+  for (const row of contextRows)
+    if (!cites.has(String(row.ref)))
+      uncovered.push(`${String(row.ref)}: ${String(row.statement)}`);
   for (const r of changeRows)
     if (!cited(r.change)) uncovered.push(`${String(r.change)}: ${list(r.where)}`);
   for (const r of commitRows) {
@@ -1057,10 +1083,12 @@ export function applyBrief(body: string, b: BriefParts | undefined): BriefApplie
   // A release PR: the range row, and each released PR itself or through its group.
   const released = rowsOf(b, 'releasedPrs');
   if (released.length) {
-    if (!cited('RV1')) uncovered.push('RV1 (the release): say what it carries and since when');
+    if (!cited('RV1'))
+      uncovered.push('RV1 (the release): say what it carries and since when');
     const groupOfPr = new Map<string, string>();
     for (const g of rowsOf(b, 'releaseGroups'))
-      for (const pr of Array.isArray(g.prs) ? g.prs : []) groupOfPr.set(String(pr), String(g.ref));
+      for (const pr of Array.isArray(g.prs) ? g.prs : [])
+        groupOfPr.set(String(pr), String(g.ref));
     for (const r of released) {
       const group = groupOfPr.get(String(r.ref));
       if (!cited(r.ref) && !(group && cited(group)))
@@ -1086,7 +1114,9 @@ export function applyBrief(body: string, b: BriefParts | undefined): BriefApplie
     const names = contributors(
       rowsOf(b, 'releasedPrs').map((r) => ({
         author: typeof r.author === 'string' ? r.author : null,
-        ...(r.flags && String(r.flags).includes('reverted') ? { reverted: true as const } : {}),
+        ...(r.flags && String(r.flags).includes('reverted')
+          ? { reverted: true as const }
+          : {}),
       })),
     );
     text = text.replace(CONTRIBUTORS_MARKER, contributorsLine(names));

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { writeFileSync } from 'node:fs';
 import { argvWantsJson, buildProgram } from './program.ts';
-import { errorEnvelope, exitCodeOf } from './commands/output.ts';
+import { errorEnvelope, errorText, exitCodeOf } from './commands/output.ts';
 import { findRun } from './run.ts';
 import { repository } from './workflow/state.ts';
 import { recordTiming } from './workflow/publication.ts';
@@ -11,7 +11,12 @@ import { withGitAnswers } from './util/exec.ts';
 import { isShim, shimMain } from './util/shShim.ts';
 import { gitUsrBin, windowsReg } from './hook/windowsSh.ts';
 import { join } from 'node:path';
-import { acquireRunLock, captureOutput, lockTarget, releaseRunLock } from './workflow/runLock.ts';
+import {
+  acquireRunLock,
+  captureOutput,
+  lockTarget,
+  releaseRunLock,
+} from './workflow/runLock.ts';
 
 // Started as sh.exe: Tracetoon's sh shim for Goose hooks (src/util/shShim.ts).
 if (isShim()) {
@@ -95,7 +100,7 @@ try {
     }
   } else {
     if (json) process.stdout.write(JSON.stringify(errorEnvelope(err)) + '\n');
-    else process.stderr.write(`tracetoon: ${err.message}\n`);
+    else process.stderr.write(`tracetoon: ${errorText(err)}\n`);
     process.exitCode = exitCodeOf(err);
   }
 } finally {

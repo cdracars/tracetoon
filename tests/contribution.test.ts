@@ -421,6 +421,21 @@ describe('independent contribution reviews', () => {
     expect(f.loadReview(anotherTime).status).toBe('current');
   });
 
+  test('source-bound context changes the review fingerprint and includes only its input artifact', () => {
+    const f = reviewed();
+    const before = reviewInput({
+      ...f.inputArgs,
+      contextEvidenceSha256: 'a'.repeat(64),
+      contextArtifacts: ['context-evidence.json'],
+    });
+    const after = reviewInput({ ...f.inputArgs, contextEvidenceSha256: 'b'.repeat(64) });
+    expect(before.fingerprint).not.toBe(f.input.fingerprint);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(before.artifacts).toContain('context-evidence.json');
+    expect(before.artifacts).not.toContain('context-sources/scope.json');
+    expect(f.loadReview(before).status).toBe('stale');
+  });
+
   test('complete evidence can supply an expanded fact absent from the compact digest', () => {
     const f = reviewed();
     const full = structuredClone(f.evidence);

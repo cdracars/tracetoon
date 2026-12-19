@@ -20,6 +20,7 @@ import { runLayout } from '../graph/layout.ts';
 import type { EvidenceGraph } from '../graph/model.ts';
 import type { Section } from '../graph/queries.ts';
 import { passOnSubmittedContent } from '../workflow/checks.ts';
+import { readContextEvidence } from '../workflow/contextEvidence.ts';
 import { evidenceExists } from '../contribution/review.ts';
 import { parseBodyReview } from '../contribution/bodyReview.ts';
 import {
@@ -91,6 +92,7 @@ export interface PacketInput {
   draft?: string;
   patch: string;
   fingerprint: string;
+  contextEvidenceSha256?: string;
   graph?: EvidenceGraph;
   brief?: Section[];
   /** Commit-message row ref → the hunks it describes, shown as `→ H#`. */
@@ -230,6 +232,16 @@ function briefLines(
   const out: string[] = [];
   // A release PR's content is the PRs it ships: every lens checks claims against them.
   const section = (t: string) => brief.find((x) => x.title === t)?.rows ?? [];
+  const context = section('context');
+  if (context.length) {
+    out.push(
+      'context (attributed disclosures only; exact source hashes establish bytes, not execution or code behavior):',
+    );
+    for (const r of context)
+      out.push(
+        `- ${show(r.ref)} [${show(r.kind)}; origin: ${show(r.origin)}]: ${show(r.statement)} | source: ${show(r.source)} | sha256: ${show(r.sourceSha256)}`,
+      );
+  }
   const release = section('release');
   if (release.length) {
     for (const r of release)
@@ -246,7 +258,8 @@ function briefLines(
     const groups = section('releaseGroups');
     if (groups.length) {
       out.push('releaseGroups (citing a group covers its PRs):');
-      for (const r of groups) out.push(`- ${show(r.ref)} ${show(r.title)}: ${oneLine(r.prs, 600)}`);
+      for (const r of groups)
+        out.push(`- ${show(r.ref)} ${show(r.title)}: ${oneLine(r.prs, 600)}`);
     }
   }
   const changes = rows('changes');
@@ -419,7 +432,10 @@ export function leanPacket(input: PacketInput): Packet {
     `# Lean review packet: run ${input.runId}${lens ? ` (${lens.title})` : ''}`,
     '',
     `review-input fingerprint: ${input.fingerprint}`,
-    'Cite: body:N (body line), diff:N (changes.patch line, left of each diff line), brief refs (CH#, commit:<sha>#n, L#, T#, S#, P#, D#, PR#; in a release PR RV1, RP<n>, RG<n>), or path:line.',
+    ...(input.contextEvidenceSha256
+      ? [`context-evidence SHA-256: ${input.contextEvidenceSha256}`]
+      : []),
+    'Cite: body:N (body line), diff:N (changes.patch line, left of each diff line), brief refs (CH#, CE#, commit:<sha>#n, L#, T#, S#, P#, D#, PR#; in a release PR RV1, RP<n>, RG<n>), or path:line.',
     '',
     ...(lens
       ? [
@@ -514,10 +530,29 @@ export function renderedInput(run: Run): { input: ReviewInput; patch: string } {
 function storedBrief(
   run: Run,
   graph: EvidenceGraph | undefined,
+  input: ReviewInput,
 ): { sections: Section[]; hunkLinks: Record<string, string[]> } | undefined {
-  return graph
-    ? graphBriefParts(graph, runLayout(run), passOnSubmittedContent(run), runRelease(run))
+  const context = readContextEvidence(run);
+  if (context?.sha256 !== input.contextEvidenceSha256)
+    throw new UserError('The context changed after the reviewed input was rendered.', 1, {
+      code: 'CONTEXT_REVIEW_INPUT_MISMATCH',
+      stage: 'context.review.input',
+    });
+  const parts = graph
+    ? graphBriefParts(
+        graph,
+        runLayout(run),
+        passOnSubmittedContent(run),
+        runRelease(run),
+        context,
+      )
     : undefined;
+  if (context && !parts)
+    throw new UserError('The context brief is unavailable for review.', 1, {
+      code: 'CONTEXT_REVIEW_BRIEF_UNAVAILABLE',
+      stage: 'context.review.brief',
+    });
+  return parts;
 }
 
 export function reviewPacketCmd(
@@ -561,7 +596,7 @@ export function writeLeanPacket(
 ): { path: string; packet: Packet } {
   const { input, patch } = renderedInput(run);
   const graph = loadGraph(run);
-  const parts = storedBrief(run, graph);
+  const parts = storedBrief(run, graph, input);
   const packet = leanPacket({
     runId: run.id,
     title: input.title,
@@ -569,6 +604,9 @@ export function writeLeanPacket(
     draft: readText(run, 'body.md'),
     patch,
     fingerprint: input.fingerprint,
+    ...(input.contextEvidenceSha256
+      ? { contextEvidenceSha256: input.contextEvidenceSha256 }
+      : {}),
     graph,
     brief: parts?.sections,
     hunkLinks: parts?.hunkLinks,
@@ -617,13 +655,18 @@ export interface StoredPass extends ReviewPass {
   /** The code tree and diff the reviewer saw, so publish can rebind on the same code. */
   treeSha?: string;
   diffSha256?: string;
+  /** Exact context the pass reviewed; absent only on context-free renders. */
+  contextEvidenceSha256?: string;
   /** The rendered body the reviewer saw (kept local; not copied into review.json). */
   reviewedBody?: string;
 }
 export const loadPasses = (run: Run): StoredPass[] =>
   readJson<{ passes?: StoredPass[] }>(run, PASSES_FILE)?.passes ?? [];
-const passSummary = ({ raw: _raw, reviewedBody: _body, ...pass }: StoredPass): ReviewPass =>
-  pass;
+const passSummary = ({
+  raw: _raw,
+  reviewedBody: _body,
+  ...pass
+}: StoredPass): ReviewPass => pass;
 /** The tree of a commit, so a branch with the same content counts as the same code. */
 export function treeOf(root: string, sha: string): string | undefined {
   const r = git(root, ['rev-parse', '--verify', '--quiet', `${sha}^{tree}`]);
@@ -663,6 +706,8 @@ export function unchangedFlags(
 }
 
 export interface ImportOptions {
+  /** The input captured before an asynchronous reviewer started. */
+  expectedInput?: Pick<ReviewInput, 'fingerprint' | 'contextEvidenceSha256'>;
   findings?: string;
   agentId?: string;
   reviewerModel?: string;
@@ -706,23 +751,54 @@ function readFindingsFile(
 export const lensFindingsFile = (lens?: string) =>
   lens ? `review-findings-${lens}.json` : FINDINGS_FILE;
 
-export function importLeanReview(
+/** Refuse a stale asynchronous result before its findings file is written. */
+export function assertExpectedReviewInput(
+  run: Run,
+  expected: Pick<ReviewInput, 'fingerprint' | 'contextEvidenceSha256'>,
+): void {
+  const { input } = renderedInput(run);
+  if (expected.contextEvidenceSha256 !== input.contextEvidenceSha256)
+    throw new UserError(
+      'The context changed while this reviewer was running. Nothing was imported.',
+      1,
+      {
+        code: 'CONTEXT_REVIEW_INPUT_MISMATCH',
+        stage: 'context.review.import',
+      },
+    );
+  if (expected.fingerprint !== input.fingerprint)
+    throw new UserError(
+      'The rendered input changed while this reviewer was running. Nothing was imported.',
+      1,
+      {
+        code: 'REVIEW_INPUT_CHANGED',
+        stage: 'review.import.fingerprint',
+      },
+    );
+  storedBrief(run, loadGraph(run), input);
+}
+
+function prepareLeanReviewImport(
   run: Run,
   root: string,
   opts: ImportOptions,
+  stored = loadPasses(run),
 ): {
-  path: string;
-  warnings: string[];
-  incomplete: string[];
-  /** reviewer.model as recorded in review.json; null when none was given. */
-  reviewerModel: string | null;
-  /** The pass this import recorded (undefined on --rebind). */
-  pass?: ReviewPass;
-  passes: ReviewPass[];
-  /** What the run's review plan still needs (empty when met or not enforced). */
-  planMissing: string[];
+  commit: () => {
+    path: string;
+    warnings: string[];
+    incomplete: string[];
+    /** reviewer.model as recorded in review.json; null when none was given. */
+    reviewerModel: string | null;
+    /** The pass this import recorded (undefined on --rebind). */
+    pass?: ReviewPass;
+    passes: ReviewPass[];
+    /** What the run's review plan still needs (empty when met or not enforced). */
+    planMissing: string[];
+  };
 } {
   const { input, patch } = renderedInput(run);
+  if (opts.expectedInput) assertExpectedReviewInput(run, opts.expectedInput);
   const plan = loadReviewPlan(run);
   const warnings: string[] = [];
   let lens: ReviewLens | undefined;
@@ -733,9 +809,19 @@ export function importLeanReview(
   } catch (e) {
     throw new UserError((e as Error).message);
   }
-  const stored = loadPasses(run);
+  // Validate before importing findings or rebuilding any recorded review.
+  const parts = storedBrief(run, loadGraph(run), input);
   let current: StoredPass | undefined;
   if (opts.rebind) {
+    if (stored.some((p) => p.contextEvidenceSha256 !== input.contextEvidenceSha256))
+      throw new UserError(
+        'A reviewer pass saw different context; obtain fresh reviews before rebinding.',
+        1,
+        {
+          code: 'CONTEXT_REVIEW_REBIND_MISMATCH',
+          stage: 'context.review.rebind',
+        },
+      );
     if (!stored.length)
       throw new UserError(
         'No reviewer pass has been imported for this run yet: import one before --rebind.',
@@ -788,8 +874,25 @@ export function importLeanReview(
         );
     } else
       pass =
-        stored.find((p) => p.agentId === agentId && p.lens === lens)?.pass ??
-        Math.max(0, ...stored.map((p) => p.pass)) + 1;
+        stored.find(
+          (p) =>
+            p.agentId === agentId &&
+            p.lens === lens &&
+            p.contextEvidenceSha256 === input.contextEvidenceSha256,
+        )?.pass ?? Math.max(0, ...stored.map((p) => p.pass)) + 1;
+    if (
+      stored.some(
+        (p) => p.pass === pass && p.contextEvidenceSha256 !== input.contextEvidenceSha256,
+      )
+    )
+      throw new UserError(
+        'This pass number belongs to a different context. Import a fresh pass instead.',
+        1,
+        {
+          code: 'CONTEXT_REVIEW_PASS_CONFLICT',
+          stage: 'context.review.pass',
+        },
+      );
     const twin = stored.find((p) => p.agentId === agentId && p.pass !== pass);
     if (twin)
       warnings.push(
@@ -808,6 +911,9 @@ export function importLeanReview(
       ...(opts.provenance ?? {}),
       ...((t) => (t ? { treeSha: t } : {}))(treeOf(root, input.headSha)),
       diffSha256: input.diffSha256,
+      ...(input.contextEvidenceSha256
+        ? { contextEvidenceSha256: input.contextEvidenceSha256 }
+        : {}),
       reviewedBody: input.body,
       raw: parsed.findings,
     };
@@ -835,16 +941,21 @@ export function importLeanReview(
     body: input.body,
     patch,
     hunks: patchHunks(patch),
-    brief: storedBrief(run, loadGraph(run))?.sections,
+    brief: parts?.sections,
     contractRef,
     fileExists: (p) =>
       !isAbsolute(p) && !p.split(/[\\/]/).includes('..') && existsSync(join(root, p)),
     checkpoints,
   };
-  const passes = [
+  const allPasses = [
     ...stored.filter((p) => p.pass !== current?.pass),
     ...(current ? [current] : []),
   ].sort((a, b) => a.pass - b.pass);
+  // Retain historical passes, but never count or merge findings from context
+  // no reviewer of this render has seen.
+  const passes = allPasses.filter(
+    (p) => p.contextEvidenceSha256 === input.contextEvidenceSha256,
+  );
   // The current pass's findings must all match this render. Other passes'
   // claims whose quote is gone from the body were fixed; the rest are merged.
   const latest =
@@ -888,21 +999,36 @@ export function importLeanReview(
     throw new UserError((e as Error).message);
   }
   const summaries = passes.map(passSummary);
-  const path = writeJson(run, 'review.json', {
-    ...built.review,
-    importedFrom: lensFindingsFile(latest.lens),
-    passes: summaries,
-  });
-  writeJson(run, PASSES_FILE, { v: 1, passes });
+  // Complete validation before the caller archives any superseded passes.
+  const incomplete = incompleteReasons(run, root, input);
   return {
-    path,
-    warnings: [...warnings, ...built.warnings],
-    incomplete: incompleteReasons(run, root, input),
-    reviewerModel: built.review.reviewer.model ?? null,
-    ...(current ? { pass: passSummary(current) } : {}),
-    passes: summaries,
-    planMissing: planMissing(plan, summaries),
+    commit: () => {
+      const path = writeJson(run, 'review.json', {
+        ...built.review,
+        importedFrom: lensFindingsFile(latest.lens),
+        passes: summaries,
+      });
+      writeJson(run, PASSES_FILE, { v: 1, passes: allPasses });
+      return {
+        path,
+        warnings: [...warnings, ...built.warnings],
+        incomplete,
+        reviewerModel: built.review.reviewer.model ?? null,
+        ...(current ? { pass: passSummary(current) } : {}),
+        passes: summaries,
+        planMissing: planMissing(plan, summaries),
+      };
+    },
   };
+}
+
+export function importLeanReview(run: Run, root: string, opts: ImportOptions) {
+  return prepareLeanReviewImport(run, root, opts).commit();
+}
+
+/** Validate the selected current passes before rebind writes its archive. */
+export function prepareLeanReviewRebind(run: Run, root: string, passes: StoredPass[]) {
+  return prepareLeanReviewImport(run, root, { rebind: true }, passes).commit;
 }
 
 /** Each pass's label in the merged list: `lens x`, `general`, or `general N` when there are several. */
@@ -927,8 +1053,11 @@ export function passLabels(passes: StoredPass[]): Map<StoredPass, string> {
 
 /** Build and write `<run>/review-findings-merged.md` from the imported passes. */
 export function writeMergedList(run: Run): MergedList & { path: string; text: string } {
-  const passes = loadPasses(run).sort((a, b) => a.pass - b.pass);
   const { input } = renderedInput(run);
+  storedBrief(run, loadGraph(run), input);
+  const passes = loadPasses(run)
+    .filter((p) => p.contextEvidenceSha256 === input.contextEvidenceSha256)
+    .sort((a, b) => a.pass - b.pass);
   const labels = passLabels(passes);
   const list = mergeFindings(
     passes.map((p) => ({ label: labels.get(p)!, findings: p.raw?.findings ?? [] })),
@@ -966,9 +1095,12 @@ export function reviewMergeCmd(cwd: string, opts: OutOpts & { run?: string }): v
     );
   const plan = loadReviewPlan(run);
   const merged = writeMergedList(run);
+  const { input } = renderedInput(run);
   const missing = planMissing(
     plan,
-    loadPasses(run).map(({ raw: _raw, ...p }) => p),
+    loadPasses(run)
+      .filter((p) => p.contextEvidenceSha256 === input.contextEvidenceSha256)
+      .map(passSummary),
   );
   const next = recheckNext(run, plan, merged.items);
   emit(opts, { ...merged, planMissing: missing, next }, () =>
@@ -993,7 +1125,9 @@ export function reviewMergeCmd(cwd: string, opts: OutOpts & { run?: string }): v
  */
 export function compactWarnings(warnings: string[], verbose?: boolean): string[] {
   if (verbose) return warnings.map((w) => `  warning: ${w}`);
-  const act = warnings.filter((w) => /refuse|plan|import again|agent id|start a fresh/i.test(w));
+  const act = warnings.filter((w) =>
+    /refuse|plan|import again|agent id|start a fresh/i.test(w),
+  );
   const rest = warnings.length - act.length;
   return [
     ...act.map((w) => `  warning: ${w}`),

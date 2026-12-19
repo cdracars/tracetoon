@@ -48,9 +48,11 @@ import {
 } from '../contribution/reviewPlan.ts';
 import { skillDir } from '../contribution/skillSettings.ts';
 import type { Run } from '../run.ts';
-import { emit, UserError, type OutOpts } from './output.ts';
+import { emit, errorEnvelope, errorText, UserError, type OutOpts } from './output.ts';
+
 import {
   importLeanReview,
+  assertExpectedReviewInput,
   compactWarnings,
   lensFindingsFile,
   loadPasses,
@@ -62,6 +64,11 @@ import {
   writeMergedList,
   type StoredPass,
 } from './review.ts';
+
+/** Keep pass failures structured through both aggregate output layouts. */
+export function reviewPassFailure(slot: string, label: string, reason: unknown) {
+  return { ...errorEnvelope(reason), slot, label, text: errorText(reason) };
+}
 
 export const SCHEMA_FILE = 'review-findings.schema.json';
 const DEFAULT_TIMEOUT_MS = 15 * 60_000;
@@ -380,10 +387,12 @@ export function planSlots(plan: ReviewPlan | undefined): Slot[] {
 
 /** The latest Tracetoon-run pass in this slot, which --recheck resumes. */
 function previousRun(run: Run, slot: Slot): StoredPass | undefined {
+  const context = renderedInput(run).input.contextEvidenceSha256;
   return loadPasses(run)
     .filter(
       (p) =>
         p.source === 'tracetoon-run' &&
+        p.contextEvidenceSha256 === context &&
         p.sessionId &&
         p.lens === slot.lens &&
         slotOf(p) === slot.slot,
@@ -393,7 +402,9 @@ function previousRun(run: Run, slot: Slot): StoredPass | undefined {
 }
 
 /** Which process runs reviewer passes: Claude Code under Claude Code, codex exec elsewhere. TRACETOON_REVIEW_RUNNER overrides. */
-export function reviewRunner(env: NodeJS.ProcessEnv = process.env): 'codex-exec' | 'claude-print' {
+export function reviewRunner(
+  env: NodeJS.ProcessEnv = process.env,
+): 'codex-exec' | 'claude-print' {
   const forced = env.TRACETOON_REVIEW_RUNNER?.trim().toLowerCase();
   if (forced === 'claude' || forced === 'claude-print') return 'claude-print';
   if (forced === 'codex' || forced === 'codex-exec') return 'codex-exec';
@@ -408,12 +419,16 @@ export function claudeBin(env: NodeJS.ProcessEnv = process.env): string | undefi
 }
 
 /** The child environment for a nested Claude Code reviewer: the session's own ids dropped, auth kept. */
-export function claudeChildEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function claudeChildEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(env)) {
     if (v === undefined) continue;
     if (
-      /^CLAUDE_CODE_(SESSION_ID|CHILD_SESSION|CHILD_NOTES_DIR|MESSAGING_.*|ENTRYPOINT|SESSION_ATTENDED)$/.test(k) ||
+      /^CLAUDE_CODE_(SESSION_ID|CHILD_SESSION|CHILD_NOTES_DIR|MESSAGING_.*|ENTRYPOINT|SESSION_ATTENDED)$/.test(
+        k,
+      ) ||
       k === 'CLAUDE_PID'
     )
       continue;
@@ -432,7 +447,12 @@ export function claudeResult(stdout: string): {
 } {
   let j: Record<string, unknown> = {};
   try {
-    const line = stdout.trim().split('\n').filter((l) => l.trim().startsWith('{')).pop() ?? '{}';
+    const line =
+      stdout
+        .trim()
+        .split('\n')
+        .filter((l) => l.trim().startsWith('{'))
+        .pop() ?? '{}';
     j = JSON.parse(line);
   } catch {
     j = {};
@@ -506,7 +526,8 @@ function setup(cwd: string, opts: ReviewRunOptions): RunSetup {
     plan,
     model,
     ...(effort ? { effort } : {}),
-    codexModel: runner === 'claude-print' ? resolveClaudeModel(model) : resolveCodexModel(model),
+    codexModel:
+      runner === 'claude-print' ? resolveClaudeModel(model) : resolveCodexModel(model),
     bin,
     runner,
     schemaPath,
@@ -688,6 +709,7 @@ async function runPass(
     ...(str(cold.change) || str(cold.start) ? { coldRead: cold } : {}),
     findings: obj.findings,
   };
+  assertExpectedReviewInput(run, input);
   const findingsPath = join(run.dir, slotFindingsFile(slot));
   const previousFile = existsSync(findingsPath)
     ? readFileSync(findingsPath, 'utf8')
@@ -696,6 +718,7 @@ async function runPass(
   let result: ReturnType<typeof importLeanReview>;
   try {
     result = importLeanReview(run, root, {
+      expectedInput: input,
       findings: findingsPath,
       agentId: sessionId,
       reviewerModel: model,
@@ -723,8 +746,8 @@ async function runPass(
       claude
         ? `Claude Code reported ${verified.model ? `model ${verified.model}` : 'no model'}, not ${codexModel}: publish refuses this pass.`
         : verified.model
-        ? `The session's rollout says it ran on ${verified.model}, not ${codexModel}: publish refuses this pass.`
-        : `No rollout for session ${sessionId} under ${join(codexHome(), 'sessions')} shows its model: the model is unverified${plan?.runner === 'tracetoon' ? ' and publish refuses this pass' : ''}.`,
+          ? `The session's rollout says it ran on ${verified.model}, not ${codexModel}: publish refuses this pass.`
+          : `No rollout for session ${sessionId} under ${join(codexHome(), 'sessions')} shows its model: the model is unverified${plan?.runner === 'tracetoon' ? ' and publish refuses this pass' : ''}.`,
     );
   return {
     slot,
@@ -830,7 +853,9 @@ async function reviewRunAll(cwd: string, opts: ReviewRunOptions): Promise<void> 
   const s = setup(cwd, opts);
   const { run, plan, input, codexModel } = s;
   const bodyHash = sha256(input.body);
-  const stored = loadPasses(run);
+  const stored = loadPasses(run).filter(
+    (p) => p.contextEvidenceSha256 === input.contextEvidenceSha256,
+  );
   const slots = planSlots(plan);
   const skipped: { slot: string; label: string; reason: string }[] = [];
   let todo: Slot[];
@@ -883,19 +908,17 @@ async function reviewRunAll(cwd: string, opts: ReviewRunOptions): Promise<void> 
   const settled = await Promise.allSettled(
     todo.map((slot) => runPass(s, slot, !!opts.recheck, opts.note)),
   );
+  assertExpectedReviewInput(run, input);
   const ran: PassOutcome[] = [];
-  const failed: { slot: string; label: string; error: string }[] = [];
+  const failed: ReturnType<typeof reviewPassFailure>[] = [];
   settled.forEach((r, i) => {
     const slot = todo[i]!;
     if (r.status === 'fulfilled') ran.push(r.value);
-    else
-      failed.push({
-        slot: slot.slot,
-        label: slotLabel(slot),
-        error: (r.reason as Error)?.message ?? String(r.reason),
-      });
+    else failed.push(reviewPassFailure(slot.slot, slotLabel(slot), r.reason));
   });
-  const passes = loadPasses(run);
+  const passes = loadPasses(run).filter(
+    (p) => p.contextEvidenceSha256 === input.contextEvidenceSha256,
+  );
   const merged = passes.length ? writeMergedList(run) : undefined;
   const missing = planMissing(
     plan,
@@ -908,7 +931,7 @@ async function reviewRunAll(cwd: string, opts: ReviewRunOptions): Promise<void> 
       ? `tracetoon finish --run ${run.id} (it says when to publish)`
       : recheckNext(run, plan, merged?.items ?? []);
   const error = failed.length
-    ? `${failed.length} of ${todo.length} reviewer pass(es) failed (${failed.map((f) => `${f.label}: ${f.error}`).join('; ')}). Rerun: ${rerun}`
+    ? `${failed.length} of ${todo.length} reviewer pass(es) failed (${failed.map((f) => `${f.label}: ${f.text}`).join('; ')}). Rerun: ${rerun}`
     : undefined;
   emit(
     opts,
@@ -953,7 +976,7 @@ async function reviewRunAll(cwd: string, opts: ReviewRunOptions): Promise<void> 
         ...compactWarnings(
           ran.flatMap((o) => o.warnings.map((w) => `(${slotLabel(o.slot)}) ${w}`)),
         ),
-        ...failed.map((f) => `FAILED ${f.label}: ${f.error}`),
+        ...failed.map((f) => `FAILED ${f.label}: ${f.text}`),
         failed.length ? `Rerun the failed pass(es): ${rerun}` : '',
         merged ? `\n${merged.text.trimEnd()}\n\nWrote ${merged.path}.` : '',
         planText(plan, missing),

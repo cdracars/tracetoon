@@ -27,6 +27,8 @@ export function emit(opts: OutOpts, data: unknown, text: () => string): void {
 }
 
 export interface ErrorDetails {
+  /** The failing operation, when the caller supplies a structured stage. */
+  stage?: string;
   /** Stable UPPER_SNAKE identifier agents can branch on (docs/agents/errors.md). */
   code?: string;
   /** The exact command (or action) that fixes it. */
@@ -42,6 +44,8 @@ export class UserError extends Error {
   /** Checked instead of `instanceof`, which a bundler's duplicate module copies can defeat. */
   readonly isUserError = true;
   readonly code?: string;
+  readonly stage?: string;
+  secondaryErrors?: { code: string; stage: string }[];
   readonly fix?: string;
   readonly retryable?: boolean;
   readonly humanRequired?: boolean;
@@ -52,10 +56,24 @@ export class UserError extends Error {
   ) {
     super(message);
     this.code = details.code;
+    this.stage = details.stage;
     this.fix = details.fix;
     this.retryable = details.retryable;
     this.humanRequired = details.humanRequired;
   }
+}
+
+/** Plain output keeps the same failure identities as the JSON envelope. */
+export function errorText(e: unknown): string {
+  const envelope = errorEnvelope(e);
+  const identity =
+    envelope.errorCode === 'ERROR' && !envelope.stage
+      ? ''
+      : ` [${envelope.errorCode}${envelope.stage ? ` at ${envelope.stage}` : ''}]`;
+  const secondary = (envelope.secondaryErrors ?? []).map(
+    ({ code, stage }) => `Secondary failure: ${code} at ${stage}.`,
+  );
+  return [envelope.error + identity, ...secondary].join('\n');
 }
 
 /** A UserError whose exit code and flags come from the error-code table. */
@@ -99,6 +117,8 @@ export function errorEnvelope(e: unknown): {
   schemaVersion: number;
   error: string;
   errorCode: string;
+  stage?: string;
+  secondaryErrors?: { code: string; stage: string }[];
   fix?: string;
   retryable: boolean;
   humanRequired: boolean;
@@ -113,6 +133,8 @@ export function errorEnvelope(e: unknown): {
     schemaVersion: SCHEMA_VERSION,
     error: message,
     errorCode: code ?? 'ERROR',
+    ...(own?.stage ? { stage: own.stage } : {}),
+    ...(own?.secondaryErrors?.length ? { secondaryErrors: own.secondaryErrors } : {}),
     ...(fix ? { fix } : {}),
     retryable: own?.retryable ?? info?.retryable ?? false,
     humanRequired: own?.humanRequired ?? info?.humanRequired ?? false,
