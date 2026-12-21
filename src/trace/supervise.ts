@@ -106,6 +106,7 @@ export async function superviseCollection(
     child.stderr.on('data', (b: Buffer) => take(b, 'stderr'));
     child.on('error', () => fail('COLLECTION_SPAWN_FAILED'));
     child.on('close', (nativeExit, signal) => {
+      if (!failure && signal) failure = 'COLLECTION_WORKER_SIGNAL';
       clearTimeout(timer);
       clearInterval(monitor);
       if (hardKill) clearTimeout(hardKill);

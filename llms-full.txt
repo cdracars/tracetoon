@@ -533,6 +533,7 @@ Successful JSON objects also carry `schemaVersion`; JSON arrays (such as
 
 | errorCode | Exit | Meaning | Fix | Retryable | Needs the user |
 | --- | --- | --- | --- | --- | --- |
+| `COLLECTION_WORKER_SIGNAL` | 1 | The collection child exited on an external signal; the signal is preserved without guessing its cause | Inspect the native signal and host receipt. Preserve collection as incomplete. | no | no |
 | `COLLECTION_INPUT_LIMIT` | 1 | Session physical input exceeds the per-file limit | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
 | `COLLECTION_DECODE_LIMIT` | 1 | Decoded session exceeds the per-file limit | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
 | `COLLECTION_DECODE_FAILED` | 1 | Compressed session could not be decoded | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |

@@ -232,3 +232,17 @@ test('spawn failure and Linux memory supervision have distinct identities', asyn
   expect(memory.errorCode).toBe('COLLECTION_MEMORY_LIMIT');
   expect(memory.complete).toBe(false);
 });
+
+test('an external child signal stays identifiable without inventing an OOM diagnosis', async () => {
+  if (process.platform === 'win32') return;
+  const result = await superviseCollection([
+    process.execPath,
+    '-e',
+    'process.kill(process.pid,"SIGKILL")',
+  ]);
+  expect(result.errorCode).toBe('COLLECTION_WORKER_SIGNAL');
+  expect(result.stage).toBe('collection.supervise');
+  expect(result.signal).toBe('SIGKILL');
+  expect(result.nativeExit).toBeNull();
+  expect(result.complete).toBe(false);
+});

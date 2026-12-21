@@ -77,6 +77,13 @@ export interface ErrorCode {
 /** `errorCode` values in `--json` errors. Codes are stable; new ones may be added. */
 export const ERROR_CODES: ErrorCode[] = [
   {
+    code: 'COLLECTION_WORKER_SIGNAL',
+    exit: 1,
+    meaning:
+      'The collection child exited on an external signal; the signal is preserved without guessing its cause',
+    fix: 'Inspect the native signal and host receipt. Preserve collection as incomplete.',
+  },
+  {
     code: 'COLLECTION_INPUT_LIMIT',
     exit: 1,
     meaning: 'Session physical input exceeds the per-file limit',
