@@ -13,7 +13,7 @@ import {
   logicalRollout,
   physicalRollout,
   readRollout,
-  rolloutFiles,
+  rolloutPaths,
   rolloutIdentity,
 } from './rollouts.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -39,7 +39,7 @@ import { discoveryIndex } from '../../trace/discovery.ts';
 import {
   collectionBudget,
   collectionFailure,
-  CollectionError,
+  collectionIOError,
   SESSION_BYTES,
   type CollectionBudget,
 } from '../../trace/collection.ts';
@@ -484,12 +484,10 @@ function threadTitles(): Map<string, string> {
   return map;
 }
 
-function paths(budget?: CollectionBudget) {
+function* paths(budget?: CollectionBudget): Generator<string> {
   const root = codex.codexSessionsDir();
-  return [
-    ...rolloutFiles(root, 3, budget),
-    ...rolloutFiles(join(dirname(root), 'archived_sessions'), 3, budget),
-  ];
+  yield* rolloutPaths(root, 3, budget);
+  yield* rolloutPaths(join(dirname(root), 'archived_sessions'), 3, budget);
 }
 
 export const codexAdapter: TraceAdapter = {
@@ -501,7 +499,7 @@ export const codexAdapter: TraceAdapter = {
       ? dirname(dir)
       : undefined;
   },
-  count: () => paths().length,
+  count: () => [...paths()].length,
   discover(query) {
     const { sinceMs } = query;
     query = {
@@ -572,10 +570,10 @@ export const codexAdapter: TraceAdapter = {
           query.onOmission?.(
             collectionFailure(e)
               ? e
-              : new CollectionError(
+              : collectionIOError(
                   'COLLECTION_METADATA_FAILED',
                   'collection.discovery.metadata',
-                  'Session metadata could not be read; omitted.',
+                  e,
                 ),
           );
           failed++;
@@ -609,7 +607,10 @@ export const codexAdapter: TraceAdapter = {
     try {
       parseCodexLines(readRollout(ref.path), session);
     } catch (e) {
-      session.warnings.push(`Could not read Codex rollout: ${(e as Error).message}`);
+      const failure = collectionFailure(e)
+        ? e
+        : collectionIOError('COLLECTION_METADATA_FAILED', 'collection.parse', e);
+      session.warnings.push(failure.message);
     }
     if (!ref.scoped) session.title = threadTitles().get(ref.sessionId) ?? session.title;
     session.records.sort((a, b) => (a.ts ?? '').localeCompare(b.ts ?? ''));

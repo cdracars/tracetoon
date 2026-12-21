@@ -9,6 +9,7 @@ import {
   utimesSync,
   writeFileSync,
   unlinkSync,
+  chmodSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -148,4 +149,39 @@ test('explicit session routing bypasses an unrelated archive tree under a tiny f
   });
   expect(refs.map((ref) => ref.path)).toEqual([packed]);
   expect(errors).toEqual([]);
+});
+
+test('ordinary discovery retains inspected sessions when archive enumeration reaches its cap', () => {
+  for (let i = 0; i < 20; i++) writeFileSync(join(dir, `rollout-extra-${i}.jsonl`), text);
+  const omissions: Error[] = [];
+  const found = codexAdapter.discover({
+    roots: ['/workspace'],
+    sinceMs: 0,
+    collection: collectionBudget({ files: 8 }),
+    onOmission: (e) => omissions.push(e),
+  });
+  expect(found.length).toBeGreaterThan(0);
+  expect(found.length).toBeLessThan(20);
+  expect(omissions.map((e) => e.message).join(' ')).toContain('COLLECTION_FILE_LIMIT');
+});
+
+test('unreadable Codex sessions return an identified omission instead of a complete empty read', () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  writeFileSync(file, text);
+  chmodSync(file, 0);
+  try {
+    const session = codexAdapter.read({
+      agent: 'codex',
+      sessionId: id,
+      path: file,
+      mtimeMs: 0,
+      scoped: true,
+    });
+    expect(session.warnings.join(' ')).toContain(
+      'COLLECTION_FILE_UNAVAILABLE [collection.read]',
+    );
+    expect(session.warnings.join(' ')).toContain('native=EACCES');
+  } finally {
+    chmodSync(file, 0o600);
+  }
 });

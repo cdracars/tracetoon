@@ -14,6 +14,21 @@ export class CollectionError extends Error {
 export function collectionFailure(e: unknown): e is CollectionError {
   return !!e && typeof e === 'object' && 'isCollectionError' in e;
 }
+/** Keep native failure identity without leaking file paths or raw error messages. */
+export function collectionIOError(
+  code: string,
+  stage: string,
+  cause: unknown,
+): CollectionError {
+  const native = cause as NodeJS.ErrnoException | undefined;
+  const identity = native?.code ?? native?.name ?? typeof cause;
+  return new CollectionError(
+    code,
+    stage,
+    `Session evidence unavailable (native=${identity}); omitted.`,
+  );
+}
+
 export function collectionBudget(
   limits: { bytes?: number; files?: number; ms?: number } = {},
 ) {

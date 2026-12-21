@@ -13,6 +13,7 @@ import { tasks } from './workflow/state.ts';
 import {
   collectionBudget,
   collectionFailure,
+  collectionIOError,
   CollectionError,
   COLLECTION_BYTES,
   SESSION_BYTES,
@@ -98,7 +99,18 @@ export function scan(
         currentSessionPath: activeTranscript,
       })) {
         budget.check();
-        const size = adapter.id === 'codex' ? statSync(ref.path).size : SESSION_BYTES;
+        let size = SESSION_BYTES;
+        if (adapter.id === 'codex') {
+          try {
+            size = statSync(ref.path).size;
+          } catch (e) {
+            throw collectionIOError(
+              'COLLECTION_FILE_UNAVAILABLE',
+              'collection.read.stat',
+              e,
+            );
+          }
+        }
         if (size > SESSION_BYTES) {
           unreadable.push(
             'COLLECTION_INPUT_LIMIT [collection.read]: Session exceeds 8 MiB; omitted.',

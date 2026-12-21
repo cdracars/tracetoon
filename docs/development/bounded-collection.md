@@ -12,7 +12,10 @@ session. Corrupt frames retain `COLLECTION_DECODE_FAILED`.
 
 Discovery shares a 32 MiB byte budget, a 1,000 entry/inspection budget and a
 15-second cooperative deadline. Directory entries and file inspections both
-consume that entry budget. Parsing retains at most 32 sessions and 32 MiB of
+consume that entry budget. Codex discovery inspects each yielded candidate before
+continuing enumeration, so a directory limit preserves already inspected sessions.
+Unexpected directory and session I/O failures retain their native code and stage
+and mark evidence incomplete. Parsing retains at most 32 sessions and 32 MiB of
 input reservations. These are engineering defaults, not a claim that all agent
 formats have the same memory cost.
 

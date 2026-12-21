@@ -13,6 +13,7 @@ import {
   CollectionError,
   SESSION_BYTES,
   collectionFailure,
+  collectionIOError,
   type CollectionBudget,
 } from '../../trace/collection.ts';
 
@@ -21,37 +22,45 @@ export function logicalRollout(path: string): string {
 }
 
 /** Codex briefly keeps both representations while publishing or resuming a thread. */
-export function rolloutFiles(
+export function* rolloutPaths(
   root: string,
   depth = 3,
   budget?: CollectionBudget,
-): string[] {
-  const files = new Map<string, string>();
-  function walk(dir: string, left: number) {
+): Generator<string> {
+  const seen = new Set<string>();
+  function* walk(dir: string, left: number): Generator<string> {
     budget?.check();
     let entries;
     try {
       entries = opendirSync(dir);
-    } catch {
-      return;
+    } catch (e) {
+      if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return;
+      throw collectionIOError(
+        'COLLECTION_DIRECTORY_READ_FAILED',
+        'collection.discovery.enumerate',
+        e,
+      );
     }
     try {
       for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
         budget?.file();
         const path = join(dir, entry.name);
-        if (entry.isDirectory() && left > 0) walk(path, left - 1);
+        if (entry.isDirectory() && left > 0) yield* walk(path, left - 1);
         if (!entry.isFile() || !/^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name))
           continue;
         const key = logicalRollout(path);
-        if (key === path || !files.has(key)) files.set(key, path);
+        if (!seen.has(key)) {
+          seen.add(key);
+          yield physicalRollout(path);
+        }
       }
     } catch (e) {
       if (collectionFailure(e)) throw e;
       if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? ''))
-        throw new CollectionError(
+        throw collectionIOError(
           'COLLECTION_DIRECTORY_READ_FAILED',
           'collection.discovery.enumerate',
-          'Session directory could not be enumerated; evidence is incomplete.',
+          e,
         );
     } finally {
       try {
@@ -61,8 +70,16 @@ export function rolloutFiles(
       }
     }
   }
-  walk(root, depth);
-  return [...files.values()];
+  yield* walk(root, depth);
+}
+
+/** Array form for callers that explicitly need a complete bounded listing. */
+export function rolloutFiles(
+  root: string,
+  depth = 3,
+  budget?: CollectionBudget,
+): string[] {
+  return [...rolloutPaths(root, depth, budget)];
 }
 
 export function decodeRollout(bytes: Buffer): Buffer {
@@ -126,7 +143,9 @@ function readRegular(path: string): Buffer | undefined {
     return bytes.subarray(0, used);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
-    if (code !== 'ENOENT' && code !== 'ELOOP') throw err;
+    if (collectionFailure(err)) throw err;
+    if (code !== 'ENOENT' && code !== 'ELOOP')
+      throw collectionIOError('COLLECTION_FILE_UNAVAILABLE', 'collection.read', err);
     return undefined;
   } finally {
     if (fd !== undefined) closeSync(fd);

@@ -15,12 +15,21 @@ import {
   readFileSync,
   readdirSync,
   symlinkSync,
+  chmodSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach } from 'bun:test';
-import { readRollout, rolloutFiles } from '../src/integrations/codex/rollouts.ts';
-import { collectionBudget, CollectionError } from '../src/trace/collection.ts';
+import {
+  readRollout,
+  rolloutFiles,
+  rolloutPaths,
+} from '../src/integrations/codex/rollouts.ts';
+import {
+  collectionBudget,
+  collectionIOError,
+  CollectionError,
+} from '../src/trace/collection.ts';
 import { discoveryIndex } from '../src/trace/discovery.ts';
 import { superviseCollection } from '../src/trace/supervise.ts';
 
@@ -245,4 +254,55 @@ test('an external child signal stays identifiable without inventing an OOM diagn
   expect(result.signal).toBe('SIGKILL');
   expect(result.nativeExit).toBeNull();
   expect(result.complete).toBe(false);
+});
+
+test('directory enumeration yields a prefix before its entry budget is exhausted', () => {
+  const dir = fixture();
+  for (let i = 0; i < 20; i++) writeFileSync(join(dir, `rollout-${i}.jsonl`), 'small');
+  const candidates = rolloutPaths(dir, 3, collectionBudget({ files: 3 }));
+  const seen: string[] = [];
+  expect(() => {
+    for (const file of candidates) seen.push(file);
+  }).toThrow('COLLECTION_FILE_LIMIT');
+  expect(seen).toHaveLength(3);
+});
+
+test('directory and session permission failures retain native codes and stages', () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  const dir = fixture(),
+    blocked = join(dir, 'blocked'),
+    file = join(dir, 'rollout-denied.jsonl');
+  mkdirSync(blocked);
+  writeFileSync(file, 'small');
+  chmodSync(blocked, 0);
+  chmodSync(file, 0);
+  try {
+    expect(() => rolloutFiles(blocked)).toThrow(
+      'COLLECTION_DIRECTORY_READ_FAILED [collection.discovery.enumerate]',
+    );
+    expect(() => rolloutFiles(blocked)).toThrow('native=EACCES');
+    expect(() => readRollout(file)).toThrow(
+      'COLLECTION_FILE_UNAVAILABLE [collection.read]',
+    );
+    expect(() => readRollout(file)).toThrow('native=EACCES');
+  } finally {
+    chmodSync(blocked, 0o700);
+    chmodSync(file, 0o600);
+  }
+});
+
+test('metadata failure wrapping distinguishes native failure causes without leaking paths', () => {
+  const denied = collectionIOError(
+    'COLLECTION_METADATA_FAILED',
+    'collection.discovery.metadata',
+    Object.assign(new Error('/private/path'), { code: 'EACCES' }),
+  );
+  const gone = collectionIOError(
+    'COLLECTION_METADATA_FAILED',
+    'collection.discovery.metadata',
+    Object.assign(new Error('/private/path'), { code: 'ENOENT' }),
+  );
+  expect(denied.message).toContain('native=EACCES');
+  expect(gone.message).toContain('native=ENOENT');
+  expect(denied.message).not.toContain('/private/path');
 });
