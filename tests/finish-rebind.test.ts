@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { findingsAgentId, parseFindings } from '../src/contribution/leanReview.ts';
-import { newWordShare, withoutComic } from '../src/workflow/rebind.ts';
+import { newWordShare, withoutComic, withoutValidation } from '../src/workflow/rebind.ts';
 import { pageScript } from './pageScript.ts';
 import { BLOCKING_RULE } from '../src/commands/finish.ts';
 import { graphNext } from '../src/commands/digest.ts';
@@ -299,6 +299,26 @@ describe('finish and publish rebind', () => {
     );
   });
 
+  test('generated validation added after review does not prevent binding the correction', () => {
+    const { repo, run } = preparedRun('none');
+    const bodyPath = join(run.dir, 'body.md');
+    writeFileSync(bodyPath, `${readFileSync(bodyPath, 'utf8')}\n<!-- tracetoon:validation -->\n`);
+    ok(repo.root, 'finish', '--run', run.id);
+    ok(repo.root, 'review', 'import', '--run', run.id,
+      '--agent-id', 'a7c3e19f2b', '--reviewer-model', 'sonnet');
+    // Checks finish after the independent review, as in the pricing migration.
+    ok(repo.root, 'check', '--run', run.id, '--name', 'contract', '--',
+      process.execPath, '-e', "console.log('163 passed, 1 warning')");
+    writeFileSync(bodyPath,
+      "The greeting uses the given name, or says hello when there is none.\n\nIt previously only said hello.\n\nSee src/greet.ts.\n\n<!-- tracetoon:validation -->\n");
+    const result = cli(repo.root, ['finish', '--run', run.id], false);
+    expect(result.code).toBe(0);
+    expect(readFileSync(join(run.dir, 'final-body.md'), 'utf8')).toContain('163 passed');
+    expect(result.stdout).not.toContain('of the description is new');
+    expect(result.stdout).toContain('bound the review to this render');
+    expect(result.stdout).toContain(`Next: tracetoon publish --run ${run.id}`);
+  });
+
   test('a fix committed after a review: fresh passes on the new code supersede the old ones (#219)', () => {
     const { repo, run } = preparedRun('none');
     ok(repo.root, 'finish', '--run', run.id);
@@ -423,6 +443,16 @@ describe('finish and publish rebind', () => {
     expect(refused.code).not.toBe(0);
     expect(refused.json.error).toContain("can't rebind it itself");
     expect(refused.json.error).toContain('asks for a recheck');
+  });
+
+  test('validation exclusion preserves authored sections and review footer text', () => {
+    const validation = '## Validation\n\n<sub>From runs on the submitted content.</sub>\n\n- Checks passed.\n\n';
+    for (const ending of ['', '## Notes\nNew behavior.', 'Where to start: src/greet.ts.\nFeedback wanted: Review the fallback.']) {
+      expect(withoutValidation(`Original behavior.\n\n${validation}${ending}`))
+        .toBe(`Original behavior.\n\n${ending}`);
+    }
+    const expanded = `${'brand new behavior '.repeat(20)}\n\n${validation}`;
+    expect(newWordShare('Original behavior.', withoutValidation(expanded))).toBeGreaterThan(0.5);
   });
 
   test('new-word share counts words the reviewed body lacks', () => {

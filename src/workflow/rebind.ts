@@ -110,6 +110,18 @@ export function withoutComic(body: string): string {
     .replace(/<!-- tracetoon:meta [^\n]*-->/g, '');
 }
 
+/**
+ * Validation is generated from check receipts and omitted from lean reviewers'
+ * packets. Its growth is not an edit to the description those reviewers saw.
+ * Stop at another section or the standard footer so authored text still counts.
+ */
+export function withoutValidation(body: string): string {
+  return body.replace(
+    /^#{1,3}\s+Validation\b[^\n]*(?:\n|$)[\s\S]*?(?=^#{1,3}\s|^Where to start:|^Feedback wanted:|^<sub>Assisted-by:|^<!-- tracetoon:|$(?![\s\S]))/gm,
+    '',
+  );
+}
+
 /** Most of the body may change in the correction round; not more than this share may be new. */
 export const MAX_NEW_WORDS = 0.5;
 
@@ -151,8 +163,8 @@ export function rebindProblem(
     .at(-1);
   if (latest?.reviewedBody && input.body) {
     const share = newWordShare(
-      withoutComic(latest.reviewedBody),
-      withoutComic(input.body),
+      withoutValidation(withoutComic(latest.reviewedBody)),
+      withoutValidation(withoutComic(input.body)),
     );
     if (share > MAX_NEW_WORDS)
       return `${Math.round(share * 100)}% of the description is new since the last review`;
