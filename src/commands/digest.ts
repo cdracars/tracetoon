@@ -403,7 +403,6 @@ export function contextCmd(
     prepared?.truth ??
     prTruth(cwd, {
       noGh: opts.offline,
-      sessionFile: opts.sessionFile ?? storedSessionFiles(cwd, opts.run),
     });
   let run;
   if (prepared) run = prepared.run;
@@ -421,7 +420,6 @@ export function contextCmd(
     truth = prTruth(cwd, {
       base: digest.pr.base,
       noGh: opts.offline,
-      sessionFile: opts.sessionFile ?? storedSessionFiles(cwd, opts.run),
     });
   const contribution = writeResearchPacket(run, truth, opts.offline);
   const template = findPrTemplate(truth.toplevel);
