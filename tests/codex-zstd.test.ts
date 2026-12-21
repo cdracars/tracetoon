@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { zstdCompressSync } from 'node:zlib';
 import { codexAdapter } from '../src/integrations/codex/trace.ts';
+import { collectionBudget } from '../src/trace/collection.ts';
 import { readRollout } from '../src/integrations/codex/rollouts.ts';
 import { verifiedSessionModel } from '../src/commands/reviewRun.ts';
 
@@ -131,3 +132,20 @@ test.skipIf(process.platform === 'win32')(
     expect(discover().map((r) => r.path)).toEqual([packed]);
   },
 );
+
+test('explicit session routing bypasses an unrelated archive tree under a tiny file cap', () => {
+  const archive = join(home, 'archived_sessions');
+  mkdirSync(archive, { recursive: true });
+  for (let i = 0; i < 30; i++)
+    writeFileSync(join(archive, `rollout-unrelated-${i}.jsonl`), 'unrelated');
+  const errors: Error[] = [];
+  const refs = codexAdapter.discover({
+    roots: ['/different-repo'],
+    sinceMs: Date.now() + 1000,
+    sessionFiles: [packed],
+    collection: collectionBudget({ files: 1 }),
+    onOmission: (e) => errors.push(e),
+  });
+  expect(refs.map((ref) => ref.path)).toEqual([packed]);
+  expect(errors).toEqual([]);
+});

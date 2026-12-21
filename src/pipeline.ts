@@ -10,9 +10,27 @@ import { ADAPTERS } from './integrations/registry.ts';
 import type { TraceSession } from './trace/types.ts';
 import { join } from 'node:path';
 import { tasks } from './workflow/state.ts';
+import {
+  collectionBudget,
+  collectionFailure,
+  CollectionError,
+  COLLECTION_BYTES,
+  SESSION_BYTES,
+} from './trace/collection.ts';
+import { statSync } from 'node:fs';
 import { ensureStateDir } from './util/stateDir.ts';
 
+export interface CollectionReceipt {
+  scope: 'explicit-files' | 'store-discovery';
+  complete: boolean;
+  selectedFiles?: string[];
+  usage: ReturnType<ReturnType<typeof collectionBudget>['snapshot']>;
+  perSessionBytes: number;
+  retainedInputBytes: number;
+  issues: { code: string; stage: string; message: string }[];
+}
 export interface ScanResult {
+  collection?: CollectionReceipt;
   truth: PrTruth;
   matches: SessionMatch[];
   /** Everything the readers warned about, once each (includes `unreadable`). */
@@ -43,7 +61,10 @@ export function foldSubagents(sessions: TraceSession[]): TraceSession[] {
   return out;
 }
 
-export function scan(cwd: string, opts: TruthOptions = {}): ScanResult {
+export function scan(
+  cwd: string,
+  opts: TruthOptions & { sessionFile?: string[] } = {},
+): ScanResult {
   const truth = prTruth(cwd, opts);
   const window = windowFor(truth);
   const prLines = prLineIndex(truth);
@@ -55,18 +76,54 @@ export function scan(cwd: string, opts: TruthOptions = {}): ScanResult {
     (t) =>
       t.task.branch === truth.head && t.task.state !== 'published' && t.task.transcript,
   )?.task.transcript;
+  const budget = collectionBudget();
+  let retained = 0;
+  const exact = opts.sessionFile?.length ? opts.sessionFile : undefined;
+  if (exact)
+    unreadable.push(
+      'COLLECTION_SCOPED [collection.selection]: Only explicitly selected Codex sessions were considered. Other stores and archives were not scanned.',
+    );
   for (const adapter of ADAPTERS) {
-    if (!adapter.home()) continue;
-    for (const ref of adapter.discover({
-      roots: truth.roots,
-      sinceMs: window.startMs,
-      needles,
-      cacheDir: join(ensureStateDir(truth.stateDir), 'discovery'),
-      currentSessionPath: activeTranscript,
-    })) {
-      const session = adapter.read(ref);
-      warnings.push(...session.warnings);
-      sessions.push(session);
+    if (exact ? adapter.id !== 'codex' : !adapter.home()) continue;
+    try {
+      budget.check();
+      for (const ref of adapter.discover({
+        roots: truth.roots,
+        sessionFiles: exact,
+        collection: budget,
+        onOmission: (e) => unreadable.push(e.message),
+        sinceMs: window.startMs,
+        needles,
+        cacheDir: join(ensureStateDir(truth.stateDir), 'discovery'),
+        currentSessionPath: activeTranscript,
+      })) {
+        budget.check();
+        const size = adapter.id === 'codex' ? statSync(ref.path).size : SESSION_BYTES;
+        if (size > SESSION_BYTES) {
+          unreadable.push(
+            'COLLECTION_INPUT_LIMIT [collection.read]: Session exceeds 8 MiB; omitted.',
+          );
+          continue;
+        }
+        // Packed sessions can expand to the per-session cap. Retained parse input
+        // across adapters is bounded independently of discovery reads.
+        const allocation = ref.path.endsWith('.zst') ? SESSION_BYTES : size;
+        if (retained + allocation > COLLECTION_BYTES || sessions.length >= 32)
+          throw new CollectionError(
+            'COLLECTION_RETAINED_LIMIT',
+            'collection.read',
+            'Session retention budget exhausted; evidence is incomplete.',
+          );
+        retained += allocation;
+        const session = adapter.read(ref);
+        warnings.push(...session.warnings);
+        unreadable.push(...session.warnings.filter((w) => /COLLECTION_/.test(w)));
+        sessions.push(session);
+      }
+    } catch (e) {
+      if (!collectionFailure(e)) throw e;
+      unreadable.push(e.message);
+      break;
     }
     // discover() reads an unreadable store as empty; say so instead.
     const problem = adapter.problem?.();
@@ -82,6 +139,22 @@ export function scan(cwd: string, opts: TruthOptions = {}): ScanResult {
   return {
     truth,
     matches,
+    collection: {
+      scope: exact ? 'explicit-files' : 'store-discovery',
+      complete: !exact && unreadable.length === 0,
+      ...(exact ? { selectedFiles: exact } : {}),
+      usage: budget.snapshot(),
+      perSessionBytes: SESSION_BYTES,
+      retainedInputBytes: retained,
+      issues: [...new Set(unreadable)].map((message) => {
+        const match = /(COLLECTION_[A-Z_]+) \[([^\]]+)\]/.exec(message);
+        return {
+          code: match?.[1] ?? 'COLLECTION_STORE_UNREADABLE',
+          stage: match?.[2] ?? 'collection.discovery',
+          message,
+        };
+      }),
+    },
     warnings: [...new Set([...unreadable, ...warnings])],
     unreadable,
   };

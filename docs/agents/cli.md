@@ -133,6 +133,7 @@ list agent sessions that match the current branch, with scores
 | Option | Description |
 | --- | --- |
 | `--base <ref>` | base branch (default: the PR base or the repo default) |
+| `--session-file <paths...>` | read only these Codex JSONL or Zstandard session files; skip store discovery |
 | `--offline` | do not ask GitHub for an existing PR |
 
 ## `tracetoon digest`
@@ -146,6 +147,7 @@ start a run: build the redacted trace digest for this branch
 | `--include <ids>` | session refs or ids to include |
 | `--exclude <ids>` | session refs or ids to leave out |
 | `--budget <tokens>` | approximate token budget |
+| `--session-file <paths...>` | read only these Codex JSONL or Zstandard session files; skip store discovery |
 | `--offline` | do not ask GitHub for an existing PR |
 
 ## `tracetoon expand <refs...>`
@@ -179,6 +181,7 @@ prepare digest and contribution context from one repository snapshot
 | `--include <ids>` | session refs or ids to include |
 | `--exclude <ids>` | session refs or ids to exclude |
 | `--budget <tokens>` | approximate digest token budget |
+| `--session-file <paths...>` | read only these Codex JSONL or Zstandard session files; skip store discovery |
 | `--offline` | disable GitHub lookups and external contributor research |
 | `--layout <layout>` | evidence brief layout for this run: toon (default), neighborhood or neighborhood-wide; later commands use it |
 | `--kind <kind>` | pr (default) or release: a release PR is described from the pull requests it ships since the previous release (tracetoon release prs), not from the session; refreshes keep it |

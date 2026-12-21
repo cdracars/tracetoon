@@ -19,7 +19,12 @@ import {
 import { doctor } from './commands/doctor.ts';
 import { guidanceCheckCmd } from './commands/guidance.ts';
 import { imagesCmd } from './commands/images.ts';
-import { genreCheckCmd, genreListCmd, repoRoot, unknownGenres } from './commands/genre.ts';
+import {
+  genreCheckCmd,
+  genreListCmd,
+  repoRoot,
+  unknownGenres,
+} from './commands/genre.ts';
 import { genreCatalog } from './comic/genre/load.ts';
 import { releaseNotesCmd, releasePrsCmd } from './commands/release.ts';
 import { comicGagsCmd } from './commands/comicGags.ts';
@@ -259,6 +264,10 @@ export function buildProgram(cwd: string = process.cwd()): {
     .command('scan')
     .description('list agent sessions that match the current branch, with scores')
     .option('--base <ref>', 'base branch (default: the PR base or the repo default)')
+    .option(
+      '--session-file <paths...>',
+      'read only these Codex JSONL or Zstandard session files; skip store discovery',
+    )
     .option('--offline', 'do not ask GitHub for an existing PR')
     .action((o) => scanCmd(cwd, { ...g(), ...o }));
 
@@ -273,6 +282,10 @@ export function buildProgram(cwd: string = process.cwd()): {
     .option('--include <ids>', 'session refs or ids to include', list)
     .option('--exclude <ids>', 'session refs or ids to leave out', list)
     .option('--budget <tokens>', 'approximate token budget', Number)
+    .option(
+      '--session-file <paths...>',
+      'read only these Codex JSONL or Zstandard session files; skip store discovery',
+    )
     .option('--offline', 'do not ask GitHub for an existing PR')
     .action((o) => {
       digestCmd(cwd, { ...g(), ...o });
@@ -312,6 +325,10 @@ export function buildProgram(cwd: string = process.cwd()): {
     .option('--include <ids>', 'session refs or ids to include', list)
     .option('--exclude <ids>', 'session refs or ids to exclude', list)
     .option('--budget <tokens>', 'approximate digest token budget', Number)
+    .option(
+      '--session-file <paths...>',
+      'read only these Codex JSONL or Zstandard session files; skip store discovery',
+    )
     .option('--offline', 'disable GitHub lookups and external contributor research')
     .option(
       '--layout <layout>',
@@ -321,7 +338,10 @@ export function buildProgram(cwd: string = process.cwd()): {
       '--kind <kind>',
       'pr (default) or release: a release PR is described from the pull requests it ships since the previous release (tracetoon release prs), not from the session; refreshes keep it',
     )
-    .option('--since <ref>', 'with --kind release: start after this tag or commit instead of the newest version tag')
+    .option(
+      '--since <ref>',
+      'with --kind release: start after this tag or commit instead of the newest version tag',
+    )
     .option(
       '--graph-search <mode>',
       'search links in the evidence graph (SKILL "Graph search:"): fulltext (default; bm25 is an alias) or none; refreshes of the run keep it',
@@ -553,7 +573,10 @@ export function buildProgram(cwd: string = process.cwd()): {
     .description(
       'list the pull requests merged since the previous release tag (or --since), grouped like release notes',
     )
-    .option('--since <ref>', 'start after this tag or commit instead of the newest version tag')
+    .option(
+      '--since <ref>',
+      'start after this tag or commit instead of the newest version tag',
+    )
     .option('--to <ref>', 'end at this commit (default HEAD)')
     .option('--offline', 'use commit subjects only; no GitHub calls')
     .action((o) => releasePrsCmd(cwd, { ...g(), ...o }));
@@ -562,10 +585,19 @@ export function buildProgram(cwd: string = process.cwd()): {
     .description(
       "release notes from the pull requests a release ships: github (a release body), changelog (an entry) or reason (one paragraph, e.g. release-promotion.json's decision.reason)",
     )
-    .option('--run <id>', "a release run's PRs (prepare --kind release) instead of the range now")
+    .option(
+      '--run <id>',
+      "a release run's PRs (prepare --kind release) instead of the range now",
+    )
     .option('--format <format>', 'github (default), changelog or reason')
-    .option('--release-version <version>', 'the version for the changelog heading (default Unreleased)')
-    .option('--since <ref>', 'start after this tag or commit instead of the newest version tag')
+    .option(
+      '--release-version <version>',
+      'the version for the changelog heading (default Unreleased)',
+    )
+    .option(
+      '--since <ref>',
+      'start after this tag or commit instead of the newest version tag',
+    )
     .option('--to <ref>', 'end at this commit (default HEAD)')
     .option('--offline', 'use commit subjects only; no GitHub calls')
     .action((o) => releaseNotesCmd(cwd, { ...g(), ...o }));
@@ -643,8 +675,14 @@ export function buildProgram(cwd: string = process.cwd()): {
     .command('check')
     .description('check comic.json before any art is made')
     .option('--run <id>', 'run id (default: latest)')
-    .option('--file <path>', "check this comic.json instead of a run's (no repository needed)")
-    .option('--context <path>', "with --file: a comic packet's context.json (recent comics, pins)")
+    .option(
+      '--file <path>',
+      "check this comic.json instead of a run's (no repository needed)",
+    )
+    .option(
+      '--context <path>',
+      "with --file: a comic packet's context.json (recent comics, pins)",
+    )
     .option(
       '--evidence <paths...>',
       'with --file: the brief or diff, to warn about anchor terms the PR never uses',

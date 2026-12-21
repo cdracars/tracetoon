@@ -4,32 +4,61 @@ import {
   fstatSync,
   lstatSync,
   openSync,
-  readdirSync,
-  readFileSync,
+  readSync,
+  opendirSync,
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import * as zlib from 'node:zlib';
+import {
+  CollectionError,
+  SESSION_BYTES,
+  collectionFailure,
+  type CollectionBudget,
+} from '../../trace/collection.ts';
 
 export function logicalRollout(path: string): string {
   return path.endsWith('.jsonl.zst') ? path.slice(0, -4) : path;
 }
 
 /** Codex briefly keeps both representations while publishing or resuming a thread. */
-export function rolloutFiles(root: string, depth = 3): string[] {
+export function rolloutFiles(
+  root: string,
+  depth = 3,
+  budget?: CollectionBudget,
+): string[] {
   const files = new Map<string, string>();
   function walk(dir: string, left: number) {
+    budget?.check();
     let entries;
     try {
-      entries = readdirSync(dir, { withFileTypes: true });
+      entries = opendirSync(dir);
     } catch {
       return;
     }
-    for (const entry of entries) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory() && left > 0) walk(path, left - 1);
-      if (!entry.isFile() || !/^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name)) continue;
-      const key = logicalRollout(path);
-      if (key === path || !files.has(key)) files.set(key, path);
+    try {
+      for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
+        budget?.file();
+        const path = join(dir, entry.name);
+        if (entry.isDirectory() && left > 0) walk(path, left - 1);
+        if (!entry.isFile() || !/^rollout-.*\.jsonl(?:\.zst)?$/.test(entry.name))
+          continue;
+        const key = logicalRollout(path);
+        if (key === path || !files.has(key)) files.set(key, path);
+      }
+    } catch (e) {
+      if (collectionFailure(e)) throw e;
+      if (!['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? ''))
+        throw new CollectionError(
+          'COLLECTION_DIRECTORY_READ_FAILED',
+          'collection.discovery.enumerate',
+          'Session directory could not be enumerated; evidence is incomplete.',
+        );
+    } finally {
+      try {
+        entries.closeSync();
+      } catch {
+        /* Bun can defer ENOENT until readSync. */
+      }
     }
   }
   walk(root, depth);
@@ -38,11 +67,34 @@ export function rolloutFiles(root: string, depth = 3): string[] {
 
 export function decodeRollout(bytes: Buffer): Buffer {
   if (typeof zlib.zstdDecompressSync !== 'function')
-    throw new Error(
+    throw new CollectionError(
+      'COLLECTION_ZSTD_UNAVAILABLE',
+      'collection.decode',
       'This runtime needs Zstandard support to read compressed Codex sessions.',
     );
   // Bound allocation even if a damaged frame advertises a much larger output.
-  return zlib.zstdDecompressSync(bytes, { maxOutputLength: 512 * 1024 * 1024 });
+  if (bytes.length > SESSION_BYTES)
+    throw new CollectionError(
+      'COLLECTION_INPUT_LIMIT',
+      'collection.read',
+      'Compressed session exceeds 8 MiB; omitted.',
+    );
+  try {
+    return zlib.zstdDecompressSync(bytes, { maxOutputLength: SESSION_BYTES });
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === 'ERR_BUFFER_TOO_LARGE')
+      throw new CollectionError(
+        'COLLECTION_DECODE_LIMIT',
+        'collection.decode',
+        'Decoded session exceeds 8 MiB; omitted.',
+      );
+    throw new CollectionError(
+      'COLLECTION_DECODE_FAILED',
+      'collection.decode',
+      `Invalid compressed session (${code ?? 'ZSTD_ERROR'}); omitted.`,
+    );
+  }
 }
 
 function readRegular(path: string): Buffer | undefined {
@@ -50,8 +102,28 @@ function readRegular(path: string): Buffer | undefined {
   try {
     if (!lstatSync(path).isFile()) return undefined;
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (!fstatSync(fd).isFile()) return undefined;
-    return readFileSync(fd);
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return undefined;
+    if (stat.size > SESSION_BYTES)
+      throw new CollectionError(
+        'COLLECTION_INPUT_LIMIT',
+        'collection.read',
+        'Session exceeds 8 MiB; omitted.',
+      );
+    const bytes = Buffer.alloc(Math.min(stat.size + 1, SESSION_BYTES + 1));
+    let used = 0;
+    while (used < bytes.length) {
+      const n = readSync(fd, bytes, used, bytes.length - used, used);
+      if (!n) break;
+      used += n;
+    }
+    if (used > SESSION_BYTES || used > stat.size)
+      throw new CollectionError(
+        'COLLECTION_FILE_CHANGED',
+        'collection.read',
+        'Session grew while reading; omitted.',
+      );
+    return bytes.subarray(0, used);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT' && code !== 'ELOOP') throw err;
@@ -59,6 +131,19 @@ function readRegular(path: string): Buffer | undefined {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/** Resolve a registered path after Codex compresses or resumes it. */
+export function physicalRollout(path: string): string {
+  const plain = logicalRollout(path);
+  for (const candidate of [plain, plain + '.zst']) {
+    try {
+      if (lstatSync(candidate).isFile()) return candidate;
+    } catch {
+      /* try other representation */
+    }
+  }
+  return path;
 }
 
 /** Re-resolve the pair if the file changed format between discovery and use. */
@@ -70,7 +155,11 @@ export function readRollout(path: string): string {
   if (packed) return decodeRollout(packed).toString('utf8');
   const resumed = readRegular(plain);
   if (resumed) return resumed.toString('utf8');
-  throw new Error('Codex session file is unavailable.');
+  throw new CollectionError(
+    'COLLECTION_FILE_UNAVAILABLE',
+    'collection.read',
+    'Codex session file is unavailable.',
+  );
 }
 
 export function rolloutIdentity(path: string, text: string) {

@@ -11,6 +11,7 @@
 import {
   decodeRollout,
   logicalRollout,
+  physicalRollout,
   readRollout,
   rolloutFiles,
   rolloutIdentity,
@@ -35,6 +36,13 @@ import type {
 } from '../../trace/types.ts';
 import { sawToolCall } from '../../trace/toolCalls.ts';
 import { discoveryIndex } from '../../trace/discovery.ts';
+import {
+  collectionBudget,
+  collectionFailure,
+  CollectionError,
+  SESSION_BYTES,
+  type CollectionBudget,
+} from '../../trace/collection.ts';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj =>
@@ -464,6 +472,7 @@ function threadTitles(): Map<string, string> {
   const map = new Map<string, string>();
   const p = join(dirname(codex.codexSessionsDir()), 'session_index.jsonl');
   if (!existsSync(p)) return map;
+  if (statSync(p).size > SESSION_BYTES) return map;
   for (const line of readFileSync(p, 'utf8').split(/\r?\n/)) {
     try {
       const o = JSON.parse(line) as { id?: string; thread_name?: string };
@@ -475,11 +484,11 @@ function threadTitles(): Map<string, string> {
   return map;
 }
 
-function paths() {
+function paths(budget?: CollectionBudget) {
   const root = codex.codexSessionsDir();
   return [
-    ...rolloutFiles(root),
-    ...rolloutFiles(join(dirname(root), 'archived_sessions')),
+    ...rolloutFiles(root, 3, budget),
+    ...rolloutFiles(join(dirname(root), 'archived_sessions'), 3, budget),
   ];
 }
 
@@ -495,54 +504,97 @@ export const codexAdapter: TraceAdapter = {
   count: () => paths().length,
   discover(query) {
     const { sinceMs } = query;
+    query = {
+      ...query,
+      collection: query.collection ?? collectionBudget(),
+      onOmission: query.onOmission ?? ((e) => console.error(e.message)),
+    };
     const index = discoveryIndex(query, 'codex');
     const out: SessionRef[] = [];
     let failed = 0;
-    for (const path of paths()) {
-      const packed = path.endsWith('.jsonl.zst');
-      // Keep only the header until we know this file is relevant. Never put
-      // transcript text or the working directory into the on-disk index.
-      let header: string | undefined;
-      const info = index.inspect(
-        path,
-        packed
-          ? (bytes) => {
-              const decoded = decodeRollout(bytes);
-              header = decoded.toString('utf8', 0, 131072);
-              return decoded;
-            }
-          : undefined,
-      );
-      if (!info) {
-        if (packed) failed++;
-        continue;
+    try {
+      const selected = query.sessionFiles?.length ? query.sessionFiles : undefined;
+      function* candidates() {
+        // Read a registered live rollout before touching historical directories.
+        const current = query.currentSessionPath;
+        if (current && /(?:^|[/\\])rollout-.*\.jsonl(?:\.zst)?$/.test(current))
+          yield physicalRollout(current);
+        for (const path of paths(query.collection)) {
+          if (
+            current &&
+            resolve(logicalRollout(path)) === resolve(logicalRollout(current))
+          )
+            continue;
+          yield path;
+        }
       }
-      const active =
-        query.currentSessionPath &&
-        resolve(logicalRollout(path)) ===
-          resolve(logicalRollout(query.currentSessionPath));
-      if (!info.match && !active) continue;
-      try {
-        const mtimeMs = Math.max(statSync(path).mtimeMs, info.recent);
-        if (!active && mtimeMs < sinceMs) continue;
-        const metadata = packed
-          ? rolloutIdentity(path, header ?? readRollout(path))
-          : codex.rolloutMetadataFromFile(path);
-        out.push({
-          agent: 'codex',
-          sessionId: metadata.sessionId ?? rolloutIdentity(path, '').sessionId,
+      for (const requested of selected ?? candidates()) {
+        const path = physicalRollout(requested);
+        const packed = path.endsWith('.jsonl.zst');
+        // Keep only the header until we know this file is relevant. Never put
+        // transcript text or the working directory into the on-disk index.
+        let header: string | undefined;
+        const info = index.inspect(
           path,
-          mtimeMs,
-          cwd: metadata.cwd,
-        });
-      } catch {
-        failed++;
+          packed
+            ? (bytes) => {
+                const decoded = decodeRollout(bytes);
+                header = decoded.toString('utf8', 0, 131072);
+                return decoded;
+              }
+            : undefined,
+        );
+        if (!info) {
+          if (packed) failed++;
+          continue;
+        }
+        const active =
+          !!selected ||
+          (query.currentSessionPath &&
+            resolve(logicalRollout(path)) ===
+              resolve(logicalRollout(query.currentSessionPath)));
+        if (!info.match && !active) continue;
+        try {
+          const mtimeMs = Math.max(statSync(path).mtimeMs, info.recent);
+          if (!active && mtimeMs < sinceMs) continue;
+          const metadata = packed
+            ? rolloutIdentity(path, header ?? readRollout(path))
+            : codex.rolloutMetadataFromFile(path);
+          out.push({
+            agent: 'codex',
+            ...(selected ? { scoped: true } : {}),
+            sessionId: metadata.sessionId ?? rolloutIdentity(path, '').sessionId,
+            path,
+            mtimeMs,
+            cwd: metadata.cwd,
+          });
+        } catch (e) {
+          query.onOmission?.(
+            collectionFailure(e)
+              ? e
+              : new CollectionError(
+                  'COLLECTION_METADATA_FAILED',
+                  'collection.discovery.metadata',
+                  'Session metadata could not be read; omitted.',
+                ),
+          );
+          failed++;
+        }
       }
+    } catch (e) {
+      if (!collectionFailure(e)) throw e;
+      if (!query.onOmission) throw e;
+      query.onOmission(e);
+    } finally {
+      index.save();
     }
     if (failed)
-      console.error('TraceToon could not inspect ' + failed + ' Codex rollout(s).');
+      console.error(
+        'COLLECTION_CODEX_INCOMPLETE [collection.discovery]: TraceToon could not inspect ' +
+          failed +
+          ' Codex rollout(s).',
+      );
     out.sort((a, b) => b.mtimeMs - a.mtimeMs);
-    index.save();
     return out;
   },
   read(ref) {
@@ -559,7 +611,7 @@ export const codexAdapter: TraceAdapter = {
     } catch (e) {
       session.warnings.push(`Could not read Codex rollout: ${(e as Error).message}`);
     }
-    session.title = threadTitles().get(ref.sessionId) ?? session.title;
+    if (!ref.scoped) session.title = threadTitles().get(ref.sessionId) ?? session.title;
     session.records.sort((a, b) => (a.ts ?? '').localeCompare(b.ts ?? ''));
     return session;
   },
