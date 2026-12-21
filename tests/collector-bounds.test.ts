@@ -306,3 +306,30 @@ test('metadata failure wrapping distinguishes native failure causes without leak
   expect(gone.message).toContain('native=ENOENT');
   expect(denied.message).not.toContain('/private/path');
 });
+
+import { adapterStatus } from '../src/commands/doctor.ts';
+import { codexAdapter } from '../src/integrations/codex/trace.ts';
+
+test('doctor retains other adapter diagnostics when one bounded store count fails', () => {
+  const reports = [
+    {
+      ...codexAdapter,
+      home: () => '/fixture',
+      count: () => {
+        throw new CollectionError(
+          'COLLECTION_DIRECTORY_READ_FAILED',
+          'collection.discovery.enumerate',
+          'native=EACCES',
+        );
+      },
+    },
+    { ...codexAdapter, home: () => '/fixture', count: () => 3 },
+  ].map(adapterStatus);
+  expect(reports[0]!.sessions).toBeUndefined();
+  expect(reports[0]!.unreadable).toContain(
+    'COLLECTION_DIRECTORY_READ_FAILED [collection.discovery.enumerate]',
+  );
+  expect(reports[0]!.unreadable).toContain('native=EACCES');
+  expect(reports[1]!.sessions).toBe(3);
+  expect(reports[1]!.unreadable).toBeUndefined();
+});

@@ -499,7 +499,7 @@ export const codexAdapter: TraceAdapter = {
       ? dirname(dir)
       : undefined;
   },
-  count: () => [...paths()].length,
+  count: () => [...paths(collectionBudget())].length,
   discover(query) {
     const { sinceMs } = query;
     query = {
