@@ -178,7 +178,7 @@ test('unreadable Codex sessions return an identified omission instead of a compl
       scoped: true,
     });
     expect(session.warnings.join(' ')).toContain(
-      'COLLECTION_FILE_UNAVAILABLE [collection.read]',
+      'COLLECTION_STREAM_READ_FAILED [collection.read.open]',
     );
     expect(session.warnings.join(' ')).toContain('native=EACCES');
   } finally {

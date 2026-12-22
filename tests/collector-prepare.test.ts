@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  writeFileSync,
+  appendFileSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -36,6 +42,27 @@ test('prepare with an exact synthetic session produces a digest with honest scop
         .map((x) => JSON.stringify(x))
         .join('\n'),
     );
+    // Real-sized input must reach digest creation, not merely return success
+    // after omitting the selected session. Write bounded chunks to keep the
+    // fixture itself independent of the collector's retained-memory budget.
+    const padding =
+      JSON.stringify({ type: 'world_state', padding: ' '.repeat(16 * 1024) }) + '\n';
+    for (let n = 0; n < (9 * 1024 * 1024) / padding.length; n++)
+      appendFileSync(transcript, '\n' + padding);
+    appendFileSync(
+      transcript,
+      JSON.stringify({
+        type: 'event_msg',
+        timestamp: new Date().toISOString(),
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'FileChange',
+            changes: { 'file.txt': { type: 'add', content: 'after' } },
+          },
+        },
+      }) + '\n',
+    );
     const result = spawnSync(
       process.execPath,
       [
@@ -63,6 +90,12 @@ test('prepare with an exact synthetic session produces a digest with honest scop
     expect(receipt.selectedFiles).toEqual([transcript]);
     expect(receipt.issues.map((x: { code: string }) => x.code)).toContain(
       'COLLECTION_SCOPED',
+    );
+    const digest = JSON.parse(readFileSync(join(output.runDir, 'digest.json'), 'utf8'));
+    expect(digest.sessions.length).toBeGreaterThan(0);
+    expect(JSON.stringify(digest.sessions)).toContain('Change file.txt to after.');
+    expect(receipt.issues.map((x: { code: string }) => x.code)).not.toContain(
+      'COLLECTION_INPUT_LIMIT',
     );
     const refresh = spawnSync(
       process.execPath,

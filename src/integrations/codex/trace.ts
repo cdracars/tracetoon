@@ -16,6 +16,8 @@ import {
   rolloutPaths,
   rolloutIdentity,
 } from './rollouts.ts';
+import { createHash } from 'node:crypto';
+import { plainRolloutHeader, plainRolloutLines, STREAM_GAP } from './stream.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +35,7 @@ import type {
   SessionRef,
   TraceAdapter,
   TraceSession,
+  TraceRecord,
 } from '../../trace/types.ts';
 import { sawToolCall } from '../../trace/toolCalls.ts';
 import { discoveryIndex } from '../../trace/discovery.ts';
@@ -143,6 +146,13 @@ function dirOf(v: unknown): string | undefined {
 const SHELL_TOOL = /^(shell|shell_command|local_shell|container\.exec)$/;
 
 export function parseCodexLines(content: string, into: TraceSession): void {
+  parseCodexRecords(content.split(/\r?\n/), into);
+}
+
+function parseCodexRecords(
+  lines: Iterable<string | typeof STREAM_GAP>,
+  into: TraceSession,
+): void {
   let cwd: string | undefined;
   let branch: string | undefined;
   let model: string | undefined;
@@ -160,6 +170,36 @@ export function parseCodexLines(content: string, into: TraceSession): void {
     { cmd: string; ts?: string; workdir?: string; out: string }
   >();
 
+  let retainedBytes = 0;
+  const sizes: number[] = [];
+  let retentionWarning = false;
+  const retain = (record: TraceRecord) => {
+    const size = Buffer.byteLength(JSON.stringify(record));
+    into.records.push(record);
+    sizes.push(size);
+    retainedBytes += size;
+    while (retainedBytes > SESSION_BYTES || into.records.length > 4096) {
+      // Preserve the original requirement as well as recent evidence. A single
+      // enormous first record must not crowd out all subsequent corrections.
+      const at = into.records.length > 1 && sizes[0]! < 256 * 1024 ? 1 : 0;
+      retainedBytes -= sizes.splice(at, 1)[0]!;
+      into.records.splice(at, 1);
+      if (!retentionWarning) {
+        into.warnings.push(
+          'COLLECTION_RECORD_RETENTION [collection.parse.retain]: Retained evidence reached its byte or record budget; earlier records were omitted.',
+        );
+        retentionWarning = true;
+      }
+    }
+  };
+  const seen = (set: Set<string>, text: string) => {
+    const key = createHash('sha256').update(text).digest('hex');
+    if (set.has(key)) return true;
+    // Deduplication is opportunistic; bounded state may allow repeated evidence.
+    if (set.size >= 4096) set.delete(set.values().next().value!);
+    set.add(key);
+    return false;
+  };
   const where = (ts: string | undefined, at?: string) => ({
     ts,
     cwd: at ?? cwd,
@@ -169,10 +209,8 @@ export function parseCodexLines(content: string, into: TraceSession): void {
   const addPrompt = (text: string, ts?: string) => {
     const t = text.trim();
     if (!t || isSyntheticPrompt(t) || t.startsWith('<environment_context>')) return;
-    const key = `${t}`;
-    if (seenPrompts.has(key)) return;
-    seenPrompts.add(key);
-    into.records.push({
+    if (seen(seenPrompts, t)) return;
+    retain({
       kind: 'prompt',
       text: t,
       ...where(ts),
@@ -181,9 +219,8 @@ export function parseCodexLines(content: string, into: TraceSession): void {
   };
   const addReply = (text: string, ts?: string) => {
     const t = text.trim();
-    if (!t || seenReplies.has(t)) return;
-    seenReplies.add(t);
-    into.records.push({ kind: 'assistant', text: t, ...where(ts) });
+    if (!t || seen(seenReplies, t)) return;
+    retain({ kind: 'assistant', text: t, ...where(ts) });
   };
   const addEdit = (
     path: string,
@@ -192,7 +229,7 @@ export function parseCodexLines(content: string, into: TraceSession): void {
     created?: boolean,
   ) => {
     const file = resolve(cwd ?? '.', path);
-    into.records.push({
+    retain({
       kind: 'edit',
       file,
       ...change,
@@ -201,7 +238,13 @@ export function parseCodexLines(content: string, into: TraceSession): void {
     });
   };
 
-  for (const raw of content.split(/\r?\n/)) {
+  for (const raw of lines) {
+    if (raw === STREAM_GAP) {
+      // Never join a call to a result across evidence that was not read.
+      pendingCalls.clear();
+      running.clear();
+      continue;
+    }
     if (!raw.trim()) continue;
     let o: unknown;
     try {
@@ -214,7 +257,9 @@ export function parseCodexLines(content: string, into: TraceSession): void {
     const ts = str(o.timestamp);
     const p = isObj(o.payload) ? o.payload : {};
     if (!KNOWN.has(type)) {
-      into.unknownTypes[type] = (into.unknownTypes[type] ?? 0) + 1;
+      const key =
+        Object.keys(into.unknownTypes).length < 64 ? type.slice(0, 128) : '(other)';
+      into.unknownTypes[key] = (into.unknownTypes[key] ?? 0) + 1;
       continue;
     }
 
@@ -240,7 +285,7 @@ export function parseCodexLines(content: string, into: TraceSession): void {
     }
     if (type === 'token_usage_record' && isObj(p.usage)) {
       const u = p.usage;
-      into.records.push({
+      retain({
         kind: 'usage',
         usage: {
           input: num(u.input_tokens) - num(u.cached_input_tokens),
@@ -261,7 +306,7 @@ export function parseCodexLines(content: string, into: TraceSession): void {
         .map((q) => (isObj(q) ? `${str(q.question) ?? ''} → ${str(q.answer) ?? ''}` : ''))
         .filter(Boolean)
         .join('\n');
-      if (text) into.records.push({ kind: 'decision', text, ...where(ts) });
+      if (text) retain({ kind: 'decision', text, ...where(ts) });
       continue;
     }
 
@@ -280,7 +325,7 @@ export function parseCodexLines(content: string, into: TraceSession): void {
             break;
           case 'Plan':
             if (str(it.text))
-              into.records.push({ kind: 'plan', markdown: str(it.text)!, ...where(ts) });
+              retain({ kind: 'plan', markdown: str(it.text)!, ...where(ts) });
             break;
           case 'CommandExecution': {
             const cmd = commandText(it.command);
@@ -290,7 +335,7 @@ export function parseCodexLines(content: string, into: TraceSession): void {
               str(it.aggregated_output) ??
                 `${str(it.stdout) ?? ''}\n${str(it.stderr) ?? ''}`,
             );
-            into.records.push({
+            retain({
               kind: 'command',
               cmd,
               isError: exit !== undefined ? exit !== 0 : it.status === 'failed',
@@ -335,16 +380,23 @@ export function parseCodexLines(content: string, into: TraceSession): void {
       const rt = str(p.type);
       const callId = str(p.call_id);
       if ((rt === 'custom_tool_call' || rt === 'function_call') && callId) {
+        if (pendingCalls.size >= 16) {
+          pendingCalls.delete(pendingCalls.keys().next().value!);
+          if (!into.warnings.some((w) => w.startsWith('COLLECTION_PENDING_LIMIT ')))
+            into.warnings.push(
+              'COLLECTION_PENDING_LIMIT [collection.parse.calls]: Unmatched tool-call state reached its limit; the oldest unmatched call was omitted.',
+            );
+        }
         pendingCalls.set(callId, {
-          name: str(p.name) ?? '',
+          name: (str(p.name) ?? '').replace(/^functions\./, ''),
           args: p.input ?? p.arguments,
           ts,
           cwd,
         });
-        const name = str(p.name);
+        const name = (str(p.name) ?? '').replace(/^functions\./, '');
         if (name === 'update_plan') {
           const md = planFromArgs(p.arguments);
-          if (md) into.records.push({ kind: 'plan', markdown: md, ...where(ts) });
+          if (md) retain({ kind: 'plan', markdown: md, ...where(ts) });
         }
         if (name === 'apply_patch' && typeof p.input === 'string') {
           for (const f of parseApplyPatch(p.input)) {
@@ -371,11 +423,11 @@ export function parseCodexLines(content: string, into: TraceSession): void {
           const sid = isObj(args) ? String(args.session_id ?? '') : '';
           const open = running.get(sid);
           if (!open) continue;
-          open.out += `\n${unifiedBody(out)}`;
+          open.out = headTail(`${open.out}\n${unifiedBody(out)}`);
           const exit = unifiedExit(out);
           if (exit === undefined) continue;
           running.delete(sid);
-          into.records.push({
+          retain({
             kind: 'command',
             cmd: open.cmd,
             isError: exit !== '0',
@@ -390,7 +442,7 @@ export function parseCodexLines(content: string, into: TraceSession): void {
         if (call.name === 'request_user_input') {
           const questions = userInputQuestions(args, out);
           if (questions.length)
-            into.records.push({
+            retain({
               kind: 'decision',
               text: questions
                 .map((q) => `${q.question} → ${q.answer ?? '(no answer)'}`)
@@ -407,10 +459,22 @@ export function parseCodexLines(content: string, into: TraceSession): void {
           const exit = unifiedExit(out);
           const sid = /Process running with session ID\s+(\d+)/i.exec(out)?.[1];
           if (exit === undefined && sid) {
-            running.set(sid, { cmd, ts: call.ts, workdir, out: unifiedBody(out) });
+            if (running.size >= 16) {
+              running.delete(running.keys().next().value!);
+              if (!into.warnings.some((w) => w.startsWith('COLLECTION_RUNNING_LIMIT ')))
+                into.warnings.push(
+                  'COLLECTION_RUNNING_LIMIT [collection.parse.calls]: Running-command state reached its limit; the oldest unfinished command was omitted.',
+                );
+            }
+            running.set(sid, {
+              cmd,
+              ts: call.ts,
+              workdir,
+              out: headTail(unifiedBody(out)),
+            });
             continue;
           }
-          into.records.push({
+          retain({
             kind: 'command',
             cmd,
             isError: exit !== undefined ? exit !== '0' : undefined,
@@ -419,12 +483,21 @@ export function parseCodexLines(content: string, into: TraceSession): void {
           });
           continue;
         }
+        if (call.name === 'exec' && typeof call.args === 'string') {
+          retain({
+            kind: 'command',
+            cmd: `functions.exec\n${call.args}`,
+            output: headTail(out),
+            ...where(call.ts, call.cwd),
+          });
+          continue;
+        }
         if (!SHELL_TOOL.test(call.name)) continue;
         const cmd = isObj(args) ? commandText(args.command) : undefined;
         if (!cmd) continue;
         const exit =
           /Exit code:\s*(\d+)/i.exec(out)?.[1] ?? /"exit_code":\s*(\d+)/.exec(out)?.[1];
-        into.records.push({
+        retain({
           kind: 'command',
           cmd,
           isError: exit !== undefined ? exit !== '0' : undefined,
@@ -507,11 +580,11 @@ export const codexAdapter: TraceAdapter = {
       collection: query.collection ?? collectionBudget(),
       onOmission: query.onOmission ?? ((e) => console.error(e.message)),
     };
-    const index = discoveryIndex(query, 'codex');
+    const selected = query.sessionFiles?.length ? query.sessionFiles : undefined;
+    const index = selected ? undefined : discoveryIndex(query, 'codex');
     const out: SessionRef[] = [];
     let failed = 0;
     try {
-      const selected = query.sessionFiles?.length ? query.sessionFiles : undefined;
       function* candidates() {
         // Read a registered live rollout before touching historical directories.
         const current = query.currentSessionPath;
@@ -532,16 +605,18 @@ export const codexAdapter: TraceAdapter = {
         // Keep only the header until we know this file is relevant. Never put
         // transcript text or the working directory into the on-disk index.
         let header: string | undefined;
-        const info = index.inspect(
-          path,
-          packed
-            ? (bytes) => {
-                const decoded = decodeRollout(bytes);
-                header = decoded.toString('utf8', 0, 131072);
-                return decoded;
-              }
-            : undefined,
-        );
+        const info = selected
+          ? (query.collection!.file(), { match: true, recent: 0 })
+          : index!.inspect(
+              path,
+              packed
+                ? (bytes) => {
+                    const decoded = decodeRollout(bytes);
+                    header = decoded.toString('utf8', 0, 131072);
+                    return decoded;
+                  }
+                : undefined,
+            );
         if (!info) {
           if (packed) failed++;
           continue;
@@ -557,7 +632,7 @@ export const codexAdapter: TraceAdapter = {
           if (!active && mtimeMs < sinceMs) continue;
           const metadata = packed
             ? rolloutIdentity(path, header ?? readRollout(path))
-            : codex.rolloutMetadataFromFile(path);
+            : rolloutIdentity(path, plainRolloutHeader(path, query.onOmission!));
           out.push({
             agent: 'codex',
             ...(selected ? { scoped: true } : {}),
@@ -584,7 +659,7 @@ export const codexAdapter: TraceAdapter = {
       if (!query.onOmission) throw e;
       query.onOmission(e);
     } finally {
-      index.save();
+      index?.save();
     }
     if (failed)
       console.error(
@@ -605,7 +680,13 @@ export const codexAdapter: TraceAdapter = {
       warnings: [],
     };
     try {
-      parseCodexLines(readRollout(ref.path), session);
+      const path = physicalRollout(ref.path);
+      if (path.endsWith('.zst')) parseCodexLines(readRollout(path), session);
+      else
+        parseCodexRecords(
+          plainRolloutLines(path, (error) => session.warnings.push(error.message)),
+          session,
+        );
     } catch (e) {
       const failure = collectionFailure(e)
         ? e

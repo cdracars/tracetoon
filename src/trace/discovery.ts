@@ -79,7 +79,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
             'collection.discovery.read',
             'Session is not a regular file; omitted.',
           );
-        if (stat.size > SESSION_BYTES)
+        if (decode && stat.size > SESSION_BYTES)
           throw new CollectionError(
             'COLLECTION_INPUT_LIMIT',
             'collection.discovery.read',

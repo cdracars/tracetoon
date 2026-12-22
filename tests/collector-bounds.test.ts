@@ -114,7 +114,7 @@ test('archive discovery obeys admitted small file and byte caps', () => {
   );
 });
 
-test('oversized discovery reports an omission instead of claiming it inspected the session', () => {
+test('large plain discovery streams within the shared byte budget', () => {
   const dir = fixture(),
     file = join(dir, 'rollout-oversized.jsonl');
   writeFileSync(file, Buffer.alloc(9 * 1024 * 1024));
@@ -123,10 +123,8 @@ test('oversized discovery reports an omission instead of claiming it inspected t
     { roots: ['/repo'], sinceMs: 0, onOmission: (e) => omissions.push(e) },
     'codex',
   );
-  expect(index.inspect(file)).toBeUndefined();
-  expect(omissions[0]?.message).toContain(
-    'COLLECTION_INPUT_LIMIT [collection.discovery.read]',
-  );
+  expect(index.inspect(file)).toEqual({ recent: 0, match: false });
+  expect(omissions).toEqual([]);
 });
 
 test('supervisor stops a hung collector and preserves timeout identity and native signal', async () => {

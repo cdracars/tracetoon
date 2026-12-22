@@ -28,6 +28,8 @@ export interface CollectionReceipt {
   usage: ReturnType<ReturnType<typeof collectionBudget>['snapshot']>;
   perSessionBytes: number;
   retainedInputBytes: number;
+  perSessionReadBytes: number;
+  perSessionRetainedBytes: number;
   issues: { code: string; stage: string; message: string }[];
 }
 export interface ScanResult {
@@ -111,7 +113,10 @@ export function scan(
             );
           }
         }
-        if (size > SESSION_BYTES) {
+        if (
+          size > SESSION_BYTES &&
+          (adapter.id !== 'codex' || ref.path.endsWith('.zst'))
+        ) {
           unreadable.push(
             'COLLECTION_INPUT_LIMIT [collection.read]: Session exceeds 8 MiB; omitted.',
           );
@@ -119,7 +124,9 @@ export function scan(
         }
         // Packed sessions can expand to the per-session cap. Retained parse input
         // across adapters is bounded independently of discovery reads.
-        const allocation = ref.path.endsWith('.zst') ? SESSION_BYTES : size;
+        const allocation = ref.path.endsWith('.zst')
+          ? SESSION_BYTES
+          : Math.min(size, SESSION_BYTES);
         if (retained + allocation > COLLECTION_BYTES || sessions.length >= 32)
           throw new CollectionError(
             'COLLECTION_RETAINED_LIMIT',
@@ -158,6 +165,8 @@ export function scan(
       usage: budget.snapshot(),
       perSessionBytes: SESSION_BYTES,
       retainedInputBytes: retained,
+      perSessionReadBytes: COLLECTION_BYTES,
+      perSessionRetainedBytes: SESSION_BYTES,
       issues: [...new Set(unreadable)].map((message) => {
         const match = /(COLLECTION_[A-Z_]+) \[([^\]]+)\]/.exec(message);
         return {

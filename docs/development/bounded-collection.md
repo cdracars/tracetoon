@@ -5,10 +5,25 @@ per archive. Discovery decoded archives before matching the repository. Its cach
 key included the branch's commit hashes, which invalidated discovery metadata as
 the branch changed.
 
-This branch bounds Codex reads at 8 MiB of physical or decoded input per session.
-Larger sessions are omitted with `COLLECTION_INPUT_LIMIT` or
-`COLLECTION_DECODE_LIMIT`. It does not read a prefix and call that a complete
-session. Corrupt frames retain `COLLECTION_DECODE_FAILED`.
+Plain Codex JSONL is read in 64 KiB chunks. Files through 32 MiB are read to
+their observed size; larger files contribute a 16 MiB beginning and a 16 MiB end.
+The intervening gap is reported as `COLLECTION_WINDOWED`; calls and results
+cannot be paired across that gap. Appends do not extend the current snapshot.
+A JSONL record above 1 MiB is individually omitted with `COLLECTION_RECORD_LIMIT`,
+and subsequent records remain eligible. UTF-8 is decoded after assembling each
+bounded record. Changed or shortened files retain a separate snapshot warning.
+
+Normalized evidence retains at most 8 MiB and 4,096 records per Codex session,
+keeping recent records and the first small record. Eviction is reported as
+`COLLECTION_RECORD_RETENTION`. Deduplication state is bounded; after eviction it
+may admit repeated evidence. Unmatched and running tool-call state is separately
+bounded, with identified omissions when those limits are reached.
+
+Compressed sessions still have an 8 MiB physical and decoded buffer limit.
+`COLLECTION_INPUT_LIMIT` and `COLLECTION_DECODE_LIMIT` identify that unresolved
+compressed-session boundary. Corrupt frames retain `COLLECTION_DECODE_FAILED`.
+Large plain-session support must not be presented as qualification of arbitrary
+compressed archives.
 
 Discovery shares a 32 MiB byte budget, a 1,000 entry/inspection budget and a
 15-second cooperative deadline. Directory entries and file inspections both
@@ -16,7 +31,8 @@ consume that entry budget. Codex discovery inspects each yielded candidate befor
 continuing enumeration, so a directory limit preserves already inspected sessions.
 Unexpected directory and session I/O failures retain their native code and stage
 and mark evidence incomplete. Parsing retains at most 32 sessions and 32 MiB of
-input reservations. These are engineering defaults, not a claim that all agent
+input reservations. A large plain session reserves 8 MiB for retained evidence;
+its streaming read budget is separately recorded as `perSessionReadBytes`. These are engineering defaults, not a claim that all agent
 formats have the same memory cost.
 
 `prepare`, `digest` and `scan` run in a supervised CLI child. The parent stops the
@@ -42,7 +58,8 @@ tracetoon prepare --session-file /path/to/rollout-session.jsonl.zst --json
 ```
 
 `--session-file` accepts one or more Codex JSONL or Zstandard paths. It bypasses
-all store enumeration and unrelated title indexes. It preserves the real host
+all store enumeration, discovery-content scanning, metadata caches and unrelated
+title indexes. Only a bounded metadata prefix is read before parsing. It preserves the real host
 roots and does not change `HOME` or `CODEX_HOME`. Registered paths resolve their
 current plain or compressed representation. An existing registered live rollout
 is inspected before historical directory traversal during ordinary discovery.
@@ -64,11 +81,13 @@ and are never written to the metadata cache.
 Use synthetic archives and repositories for the focused tests:
 
 ```sh
-bun test tests/collector-bounds.test.ts tests/codex-zstd.test.ts tests/collector-prepare.test.ts
+bun test tests/collector-stream.test.ts tests/collector-bounds.test.ts tests/codex-zstd.test.ts tests/collector-prepare.test.ts
 ```
 
 The malformed-frame test uses a fixed seed and 32 small inputs. Focused tests
-cover decompression expansion, oversized plain files, corrupt frames, cache
+cover large plain-session evidence through offline digest creation, bounded
+head/tail windows, record retention, chunk boundaries, decompression expansion,
+corrupt frames, cache
 reuse with changed commit hashes, entry/byte limits, exact routing, timeout,
 cancellation, output overflow, descendant cleanup and offline preparation.
 There is no interactive UI, so browser exploration does not apply. These tests
