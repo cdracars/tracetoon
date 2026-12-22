@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { plainRolloutHeader } from '../src/integrations/codex/stream.ts';
+import { discoveryIndex } from '../src/trace/discovery.ts';
 import { collectionBudget } from '../src/trace/collection.ts';
 import { codexAdapter } from '../src/integrations/codex/trace.ts';
 
@@ -285,4 +286,78 @@ test('metadata open failures retain their precise stage and native identity', ()
   expect(() =>
     plainRolloutHeader('/tracetoon-nonexistent-fixture/rollout.jsonl', () => {}),
   ).toThrow('native=ENOENT');
+});
+
+test('each oversized record invalidates provenance, including after the first warning', () => {
+  const { dir, file } = fixture();
+  const context = (cwd: string, oversized = false) =>
+    appendFileSync(
+      file,
+      JSON.stringify({
+        type: 'turn_context',
+        payload: {
+          cwd,
+          model: 'context-model',
+          padding: oversized ? 'x'.repeat(2 * 1024 * 1024) : '',
+        },
+      }) + '\n',
+    );
+  const edit = (path: string) =>
+    appendFileSync(
+      file,
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'FileChange',
+            changes: { [path]: { type: 'add', content: 'a line' } },
+          },
+        },
+      }) + '\n',
+    );
+  context('/unobserved-one', true);
+  edit('must-not-use-initial-cwd.txt');
+  context(join(dir, 'observed-one'));
+  edit('observed-one.txt');
+  context('/unobserved-two', true);
+  edit('must-not-use-previous-cwd.txt');
+  context(join(dir, 'observed-two'));
+  edit('observed-two.txt');
+  const session = read(file, dir);
+  expect(session.records.filter((r) => r.kind === 'edit').map((r) => r.file)).toEqual([
+    join(dir, 'observed-one', 'observed-one.txt'),
+    join(dir, 'observed-two', 'observed-two.txt'),
+  ]);
+  expect(
+    session.warnings.filter((w) => w.startsWith('COLLECTION_RECORD_LIMIT ')),
+  ).toHaveLength(1);
+  expect(session.warnings.join(' ')).toContain('COLLECTION_CONTEXT_UNKNOWN');
+});
+test('discovery open failures identify both operation and native failure', () => {
+  const issues: string[] = [];
+  const index = discoveryIndex(
+    { roots: ['/repo'], sinceMs: 0, onOmission: (error) => issues.push(error.message) },
+    'codex',
+  );
+  expect(index.inspect('/tracetoon-nonexistent-fixture/rollout.jsonl')).toBeUndefined();
+  expect(issues[0]).toContain(
+    'COLLECTION_DISCOVERY_READ_FAILED [collection.discovery.open]',
+  );
+  expect(issues[0]).toContain('native=ENOENT');
+});
+
+test('exact-route metadata stat failures remain distinct from header open failures', () => {
+  const issues: string[] = [];
+  const refs = codexAdapter.discover({
+    roots: ['/repo'],
+    sinceMs: 0,
+    sessionFiles: ['/tracetoon-nonexistent-fixture/rollout.jsonl'],
+    onOmission: (error) => issues.push(error.message),
+  });
+  expect(refs).toEqual([]);
+  expect(issues[0]).toContain(
+    'COLLECTION_METADATA_FAILED [collection.discovery.metadata.stat]',
+  );
+  expect(issues[0]).toContain('native=ENOENT');
 });

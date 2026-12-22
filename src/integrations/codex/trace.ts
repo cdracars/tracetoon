@@ -642,9 +642,11 @@ export const codexAdapter: TraceAdapter = {
             resolve(logicalRollout(path)) ===
               resolve(logicalRollout(query.currentSessionPath)));
         if (!info.match && !active) continue;
+        let metadataStage = 'collection.discovery.metadata.stat';
         try {
           const mtimeMs = Math.max(statSync(path).mtimeMs, info.recent);
           if (!active && mtimeMs < sinceMs) continue;
+          metadataStage = 'collection.discovery.metadata.header';
           const metadata = packed
             ? rolloutIdentity(path, header ?? readRollout(path))
             : rolloutIdentity(path, plainRolloutHeader(path, query.onOmission!));
@@ -660,11 +662,7 @@ export const codexAdapter: TraceAdapter = {
           query.onOmission?.(
             collectionFailure(e)
               ? e
-              : collectionIOError(
-                  'COLLECTION_METADATA_FAILED',
-                  'collection.discovery.metadata',
-                  e,
-                ),
+              : collectionIOError('COLLECTION_METADATA_FAILED', metadataStage, e),
           );
           failed++;
         }

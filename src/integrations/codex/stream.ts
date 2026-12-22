@@ -85,6 +85,10 @@ export function* plainRolloutLines(
             if (carry.length + part.length > RECORD_BYTES) {
               carry = Buffer.alloc(0);
               skipping = true;
+              // The omitted record might contain a context change or a call.
+              // Invalidate parser provenance even when the warning was emitted
+              // for an earlier oversized record in the same session.
+              yield STREAM_GAP;
               if (!warned) {
                 issue(
                   new CollectionError(

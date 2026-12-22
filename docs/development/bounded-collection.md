@@ -12,7 +12,9 @@ cannot be paired across that gap. Mutable working directory, branch and model
 context is invalidated there. Relative edits remain unlocated until a later
 observed context restores the directory. Appends do not extend the current snapshot.
 A JSONL record above 1 MiB is individually omitted with `COLLECTION_RECORD_LIMIT`,
-and subsequent records remain eligible. UTF-8 is decoded after assembling each
+and subsequent records remain eligible. Every omitted record also invalidates
+mutable context and unmatched calls, because the missing record might have
+changed them. UTF-8 is decoded after assembling each
 bounded record. Changed or shortened files retain a separate snapshot warning.
 
 Normalized evidence retains at most 8 MiB and 4,096 records per Codex session,

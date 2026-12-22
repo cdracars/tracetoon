@@ -11,6 +11,7 @@ import {
   collectionBudget,
   CollectionError,
   collectionFailure,
+  collectionIOError,
   SESSION_BYTES,
 } from './collection.ts';
 
@@ -74,6 +75,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
     ): { recent: number; match: boolean } | undefined {
       budget.file();
       let fd: number | undefined;
+      let stage = 'collection.discovery.open';
       let physical:
         Pick<Entry, 'size' | 'ctime' | 'edge' | 'anchor' | 'fileId'> | undefined;
       try {
@@ -81,6 +83,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
           file,
           constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
         );
+        stage = 'collection.discovery.stat';
         const stat = fstatSync(fd);
         if (!stat.isFile())
           throw new CollectionError(
@@ -95,10 +98,12 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
             'Session exceeds 8 MiB; omitted.',
           );
         const edge = Buffer.alloc(Math.min(512, stat.size));
+        stage = 'collection.discovery.read.edge';
         readSync(fd, edge, 0, edge.length, 0);
         const signature = createHash('sha256').update(edge).digest('hex');
         const tailHash = (size: number) => {
           const bytes = Buffer.alloc(Math.min(512, size));
+          stage = 'collection.discovery.read.anchor';
           readSync(fd!, bytes, 0, bytes.length, Math.max(0, size - bytes.length));
           return createHash('sha256').update(bytes).digest('hex');
         };
@@ -190,6 +195,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
           const packed = Buffer.alloc(stat.size);
           let read = 0;
           while (read < packed.length) {
+            stage = 'collection.discovery.read.packed';
             const n = readSync(fd, packed, read, packed.length - read, read);
             if (!n) break;
             read += n;
@@ -222,6 +228,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
           offset = start!;
           while (offset < end!) {
             budget.consume(Math.min(buffer.length, end! - offset));
+            stage = 'collection.discovery.read.content';
             const size = readSync(
               fd,
               buffer,
@@ -240,6 +247,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
           }
         }
         inspectText(decoder.end());
+        stage = 'collection.discovery.stat.after';
         const after = fstatSync(fd);
         if (after.size !== stat.size || after.ctimeMs !== stat.ctimeMs)
           throw new CollectionError(
@@ -293,15 +301,23 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
           query.onOmission?.(e);
         } else
           query.onOmission?.(
-            new CollectionError(
-              'COLLECTION_DISCOVERY_READ_FAILED',
-              'collection.discovery.read',
-              `Session could not be inspected (${(e as NodeJS.ErrnoException).code ?? 'UNKNOWN'}); omitted.`,
-            ),
+            collectionIOError('COLLECTION_DISCOVERY_READ_FAILED', stage, e),
           );
         return undefined;
       } finally {
-        if (fd !== undefined) closeSync(fd);
+        if (fd !== undefined) {
+          try {
+            closeSync(fd);
+          } catch (error) {
+            const failure = collectionIOError(
+              'COLLECTION_CLOSE_FAILED',
+              'collection.discovery.close',
+              error,
+            );
+            if (query.onOmission) query.onOmission(failure);
+            else console.error(failure.message);
+          }
+        }
       }
     },
     save() {
