@@ -124,7 +124,9 @@ test('large plain discovery streams within the shared byte budget', () => {
     'codex',
   );
   expect(index.inspect(file)).toEqual({ recent: 0, match: false });
-  expect(omissions).toEqual([]);
+  expect(omissions[0]?.message).toContain(
+    'COLLECTION_DISCOVERY_WINDOWED [collection.discovery.window]',
+  );
 });
 
 test('supervisor stops a hung collector and preserves timeout identity and native signal', async () => {

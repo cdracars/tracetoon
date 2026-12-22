@@ -143,8 +143,10 @@ export function* plainRolloutLines(
 /** Read only the metadata prefix, independently of the total plain-file size. */
 export function plainRolloutHeader(path: string, issue: Issue): string {
   let fd: number | undefined;
+  let stage = 'collection.discovery.metadata.open';
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    stage = 'collection.discovery.metadata.stat';
     const stat = fstatSync(fd);
     if (!stat.isFile())
       throw new CollectionError(
@@ -155,6 +157,7 @@ export function plainRolloutHeader(path: string, issue: Issue): string {
     const bytes = Buffer.alloc(Math.min(131072, stat.size));
     let used = 0;
     while (used < bytes.length) {
+      stage = 'collection.discovery.metadata.read';
       const n = readSync(fd, bytes, used, bytes.length - used, used);
       if (!n) break;
       used += n;
@@ -163,11 +166,7 @@ export function plainRolloutHeader(path: string, issue: Issue): string {
   } catch (error) {
     throw collectionFailure(error)
       ? error
-      : collectionIOError(
-          'COLLECTION_METADATA_FAILED',
-          'collection.discovery.metadata',
-          error,
-        );
+      : collectionIOError('COLLECTION_METADATA_FAILED', stage, error);
   } finally {
     if (fd !== undefined) {
       try {

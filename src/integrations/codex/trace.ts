@@ -19,7 +19,7 @@ import {
 import { createHash } from 'node:crypto';
 import { plainRolloutHeader, plainRolloutLines, STREAM_GAP } from './stream.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codex } from '@showtail/agent-traces';
 import { isSyntheticPrompt } from '@showtail/agent-traces/prompts/synthetic';
@@ -228,6 +228,13 @@ function parseCodexRecords(
     ts?: string,
     created?: boolean,
   ) => {
+    if (!cwd && !isAbsolute(path)) {
+      if (!into.warnings.some((w) => w.startsWith('COLLECTION_CONTEXT_UNKNOWN ')))
+        into.warnings.push(
+          'COLLECTION_CONTEXT_UNKNOWN [collection.parse.location]: Relative edits without an observed working directory were omitted.',
+        );
+      return;
+    }
     const file = resolve(cwd ?? '.', path);
     retain({
       kind: 'edit',
@@ -243,6 +250,9 @@ function parseCodexRecords(
       // Never join a call to a result across evidence that was not read.
       pendingCalls.clear();
       running.clear();
+      cwd = undefined;
+      branch = undefined;
+      model = undefined;
       continue;
     }
     if (!raw.trim()) continue;
@@ -605,18 +615,23 @@ export const codexAdapter: TraceAdapter = {
         // Keep only the header until we know this file is relevant. Never put
         // transcript text or the working directory into the on-disk index.
         let header: string | undefined;
-        const info = selected
-          ? (query.collection!.file(), { match: true, recent: 0 })
-          : index!.inspect(
-              path,
-              packed
-                ? (bytes) => {
-                    const decoded = decodeRollout(bytes);
-                    header = decoded.toString('utf8', 0, 131072);
-                    return decoded;
-                  }
-                : undefined,
-            );
+        const registered =
+          !!query.currentSessionPath &&
+          resolve(logicalRollout(path)) ===
+            resolve(logicalRollout(query.currentSessionPath));
+        const info =
+          selected || registered
+            ? (query.collection!.file(), { match: true, recent: 0 })
+            : index!.inspect(
+                path,
+                packed
+                  ? (bytes) => {
+                      const decoded = decodeRollout(bytes);
+                      header = decoded.toString('utf8', 0, 131072);
+                      return decoded;
+                    }
+                  : undefined,
+              );
         if (!info) {
           if (packed) failed++;
           continue;

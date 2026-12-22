@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { plainRolloutHeader } from '../src/integrations/codex/stream.ts';
+import { collectionBudget } from '../src/trace/collection.ts';
 import { codexAdapter } from '../src/integrations/codex/trace.ts';
 
 const dirs: string[] = [];
@@ -11,7 +13,8 @@ afterEach(() => {
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'tracetoon-stream-'));
   dirs.push(dir);
-  const file = join(dir, 'rollout-stream.jsonl');
+  mkdirSync(join(dir, 'sessions'));
+  const file = join(dir, 'sessions', 'rollout-stream.jsonl');
   writeFileSync(
     file,
     JSON.stringify({
@@ -178,4 +181,108 @@ test('code-mode calls retain source and output without inventing a shell exit', 
   expect(command?.kind === 'command' && command.cmd).toContain('functions.exec');
   expect(command?.kind === 'command' && command.output).toContain('fixture');
   expect(command?.kind === 'command' && command.isError).toBeUndefined();
+});
+
+test('ordinary discovery and cached discovery retain large sessions with honest window provenance', () => {
+  const { dir, file } = fixture();
+  prompt(file, 'Original requirement.');
+  padding(file, 34);
+  prompt(file, 'Recent evidence.');
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = dir; // Synthetic store only, never operational routing.
+  try {
+    for (let n = 0; n < 2; n++) {
+      const issues: string[] = [];
+      const refs = codexAdapter.discover({
+        roots: [dir],
+        sinceMs: 0,
+        cacheDir: join(dir, 'index'),
+        onOmission: (e) => issues.push(e.message),
+      });
+      expect(refs).toHaveLength(1);
+      expect(issues.join(' ')).toContain(
+        'COLLECTION_DISCOVERY_WINDOWED [collection.discovery.window]',
+      );
+      expect(JSON.stringify(codexAdapter.read(refs[0]!).records)).toContain(
+        'Recent evidence.',
+      );
+    }
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  }
+});
+test('an observed current session bypasses discovery-content budgets', () => {
+  const { dir, file } = fixture();
+  prompt(file, 'Registered evidence.');
+  padding(file, 34);
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = dir;
+  try {
+    const refs = codexAdapter.discover({
+      roots: [dir],
+      sinceMs: 0,
+      currentSessionPath: file,
+      collection: collectionBudget({ bytes: 1, files: 3 }),
+      onOmission: () => {},
+    });
+    expect(refs).toHaveLength(1);
+    expect(refs[0]!.path).toBe(file);
+  } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+  }
+});
+test('a window gap invalidates mutable provenance until a later context restores it', () => {
+  const { dir, file } = fixture();
+  padding(file, 17);
+  appendFileSync(
+    file,
+    JSON.stringify({
+      type: 'turn_context',
+      payload: { cwd: '/unread-middle-context', model: 'unread-model' },
+    }) + '\n',
+  );
+  padding(file, 17);
+  const edit = (path: string) =>
+    appendFileSync(
+      file,
+      JSON.stringify({
+        type: 'event_msg',
+        payload: {
+          type: 'item_completed',
+          item: {
+            type: 'FileChange',
+            changes: { [path]: { type: 'add', content: 'actual line' } },
+          },
+        },
+      }) + '\n',
+    );
+  edit('unknown-location.txt');
+  appendFileSync(
+    file,
+    JSON.stringify({
+      type: 'turn_context',
+      payload: { cwd: join(dir, 'observed'), model: 'observed-model' },
+    }) + '\n',
+  );
+  edit('observed-location.txt');
+  const session = read(file, dir);
+  const edits = session.records.filter((r) => r.kind === 'edit');
+  expect(edits).toHaveLength(1);
+  expect(edits[0]!.kind === 'edit' && edits[0]!.file).toBe(
+    join(dir, 'observed', 'observed-location.txt'),
+  );
+  expect(edits[0]!.model).toBe('observed-model');
+  expect(session.warnings.join(' ')).toContain(
+    'COLLECTION_CONTEXT_UNKNOWN [collection.parse.location]',
+  );
+});
+test('metadata open failures retain their precise stage and native identity', () => {
+  expect(() =>
+    plainRolloutHeader('/tracetoon-nonexistent-fixture/rollout.jsonl', () => {}),
+  ).toThrow('collection.discovery.metadata.open');
+  expect(() =>
+    plainRolloutHeader('/tracetoon-nonexistent-fixture/rollout.jsonl', () => {}),
+  ).toThrow('native=ENOENT');
 });

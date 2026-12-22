@@ -25,9 +25,10 @@ type Entry = {
   rootMatch: boolean;
   commits: string[];
   tail: string;
+  windowed?: boolean;
   omitted?: { code: string; stage: string; message: string };
 };
-type Index = { v: 2; entries: Record<string, Entry> };
+type Index = { v: 3; entries: Record<string, Entry> };
 const memory = new Map<string, Index>();
 
 export function discoveryIndex(query: DiscoverQuery, agent: string) {
@@ -35,6 +36,14 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
   const hexNeedles = (query.needles ?? []).every((n) => /^[a-f0-9]{7}$/i.test(n));
   const hash = (text: string) =>
     createHash('sha256').update(text.toLowerCase()).digest('hex');
+  const windowedIssue = () =>
+    query.onOmission?.(
+      new CollectionError(
+        'COLLECTION_DISCOVERY_WINDOWED',
+        'collection.discovery.window',
+        'Discovery searched bounded beginning/end windows; the intervening evidence was not searched.',
+      ),
+    );
   const matches = (entry: Entry) => ({
     recent: entry.recent,
     match:
@@ -45,7 +54,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
   });
   const key = createHash('sha256')
     .update(
-      JSON.stringify([2, agent, query.roots, hexNeedles ? [] : query.needles, query.all]),
+      JSON.stringify([3, agent, query.roots, hexNeedles ? [] : query.needles, query.all]),
     )
     .digest('hex');
   const path = query.cacheDir ? join(query.cacheDir, `${agent}-${key}.json`) : undefined;
@@ -56,7 +65,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
     /* optional cache */
   }
   const index =
-    cached?.v === 2 ? cached : (memory.get(key) ?? { v: 2 as const, entries: {} });
+    cached?.v === 3 ? cached : (memory.get(key) ?? { v: 3 as const, entries: {} });
   let changed = false;
   return {
     inspect(
@@ -106,7 +115,9 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
         // A larger file with the same prefix is an append, including unchanged mtime.
         const append =
           !decode &&
+          stat.size <= SESSION_BYTES &&
           previous &&
+          !previous.windowed &&
           !previous.omitted &&
           stat.size > previous.size &&
           previous.edge === signature &&
@@ -130,6 +141,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
             );
             return undefined;
           }
+          if (previous.windowed) windowedIssue();
           return matches(previous);
         }
         // Re-read a small overlap: the previous process may have stopped mid-token.
@@ -194,18 +206,38 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
             inspectText(decoder.write(decoded.subarray(i, i + buffer.length)));
           offset = stat.size;
         }
-        while (offset < stat.size) {
-          budget.consume(Math.min(buffer.length, stat.size - offset));
-          const size = readSync(
-            fd,
-            buffer,
-            0,
-            Math.min(buffer.length, stat.size - offset),
-            offset,
-          );
-          if (!size) break;
-          offset += size;
-          inspectText(decoder.write(buffer.subarray(0, size)));
+        const windowed = !decode && stat.size > SESSION_BYTES;
+        const windows = windowed
+          ? [
+              [0, SESSION_BYTES / 2],
+              [stat.size - SESSION_BYTES / 2, stat.size],
+            ]
+          : [[offset, stat.size]];
+        for (const [start, end] of windows) {
+          if (windowed && start! > 0) {
+            // Do not join a root, hash or timestamp across an unread gap.
+            inspectText(decoder.end());
+            tail = '';
+          }
+          offset = start!;
+          while (offset < end!) {
+            budget.consume(Math.min(buffer.length, end! - offset));
+            const size = readSync(
+              fd,
+              buffer,
+              0,
+              Math.min(buffer.length, end! - offset),
+              offset,
+            );
+            if (!size)
+              throw new CollectionError(
+                'COLLECTION_FILE_CHANGED',
+                'collection.discovery.read',
+                'Session shortened during discovery; omitted.',
+              );
+            offset += size;
+            inspectText(decoder.write(buffer.subarray(0, size)));
+          }
         }
         inspectText(decoder.end());
         const after = fstatSync(fd);
@@ -216,7 +248,8 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
             'Session changed during discovery; omitted.',
           );
         const entry = {
-          size: offset,
+          size: stat.size,
+          windowed,
           ctime: stat.ctimeMs,
           edge: signature,
           anchor,
@@ -229,6 +262,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
         };
         index.entries[file] = entry;
         changed = true;
+        if (windowed) windowedIssue();
         return matches(entry);
       } catch (e) {
         if (collectionFailure(e)) {
@@ -282,7 +316,7 @@ export function discoveryIndex(query: DiscoverQuery, agent: string) {
       if (path) {
         try {
           const saved = {
-            v: 2,
+            v: 3,
             entries: Object.fromEntries(
               Object.entries(index.entries).map(([p, e]) => [p, { ...e, tail: '' }]),
             ),

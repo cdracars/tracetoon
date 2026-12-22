@@ -8,7 +8,9 @@ the branch changed.
 Plain Codex JSONL is read in 64 KiB chunks. Files through 32 MiB are read to
 their observed size; larger files contribute a 16 MiB beginning and a 16 MiB end.
 The intervening gap is reported as `COLLECTION_WINDOWED`; calls and results
-cannot be paired across that gap. Appends do not extend the current snapshot.
+cannot be paired across that gap. Mutable working directory, branch and model
+context is invalidated there. Relative edits remain unlocated until a later
+observed context restores the directory. Appends do not extend the current snapshot.
 A JSONL record above 1 MiB is individually omitted with `COLLECTION_RECORD_LIMIT`,
 and subsequent records remain eligible. UTF-8 is decoded after assembling each
 bounded record. Changed or shortened files retain a separate snapshot warning.
@@ -24,6 +26,14 @@ Compressed sessions still have an 8 MiB physical and decoded buffer limit.
 compressed-session boundary. Corrupt frames retain `COLLECTION_DECODE_FAILED`.
 Large plain-session support must not be presented as qualification of arbitrary
 compressed archives.
+
+Ordinary discovery searches a 4 MiB beginning and a 4 MiB end for plain files
+above 8 MiB, reports `COLLECTION_DISCOVERY_WINDOWED`, and caches that scope with
+the match metadata. A cache hit repeats the scope warning. Registered current
+sessions bypass content discovery, so the shared discovery byte budget cannot
+reject them before parsing. Unregistered files whose only repository evidence
+lies in an unread middle window may still be missed, with incomplete discovery
+reported.
 
 Discovery shares a 32 MiB byte budget, a 1,000 entry/inspection budget and a
 15-second cooperative deadline. Directory entries and file inspections both
