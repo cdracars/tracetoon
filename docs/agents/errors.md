@@ -39,6 +39,27 @@ Successful JSON objects also carry `schemaVersion`; JSON arrays (such as
 
 | errorCode | Exit | Meaning | Fix | Retryable | Needs the user |
 | --- | --- | --- | --- | --- | --- |
+| `COLLECTION_WORKER_SIGNAL` | 1 | The collection child exited on an external signal; the signal is preserved without guessing its cause | Inspect the native signal and host receipt. Preserve collection as incomplete. | no | no |
+| `COLLECTION_INPUT_LIMIT` | 1 | Session physical input exceeds the per-file limit | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_DECODE_LIMIT` | 1 | Decoded session exceeds the per-file limit | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_DECODE_FAILED` | 1 | Compressed session could not be decoded | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_ZSTD_UNAVAILABLE` | 1 | Runtime has no Zstandard decoder | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_FILE_LIMIT` | 1 | Discovery entry or inspection budget exhausted | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_BYTE_LIMIT` | 1 | Discovery byte budget exhausted | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_TIME_LIMIT` | 1 | Cooperative discovery deadline exhausted | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_RETAINED_LIMIT` | 1 | Session retention budget exhausted | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_TOKEN_LIMIT` | 1 | Session metadata token budget exhausted | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_FILE_CHANGED` | 1 | Session changed while being inspected | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_FILE_TYPE` | 1 | Selected session is not a regular file | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_FILE_UNAVAILABLE` | 1 | Selected session file is unavailable | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_DISCOVERY_READ_FAILED` | 1 | Session discovery read failed; native error remains in the message | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_DIRECTORY_READ_FAILED` | 1 | Session directory enumeration failed | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_METADATA_FAILED` | 1 | Session metadata could not be read | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_SUPERVISOR_TIMEOUT` | 1 | CLI preparation deadline exhausted | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_MEMORY_LIMIT` | 1 | Linux process-tree memory threshold reached | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_CANCELLED` | 1 | Caller cancelled collection | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_OUTPUT_LIMIT` | 1 | CLI child output exceeded its limit | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
+| `COLLECTION_SPAWN_FAILED` | 1 | CLI collection child could not start | Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence. | no | no |
 | `ERROR` | 1 | Any error without a more specific code |  | no | no |
 | `USAGE` | 2 | Unknown command or option, or a missing argument | tracetoon commands --json | no | no |
 | `NOT_A_GIT_REPO` | 1 | The command must run inside a git repository | cd into the repository, then rerun | no | no |

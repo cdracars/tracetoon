@@ -8,11 +8,7 @@ import { join, dirname } from 'node:path';
 import { hostHome } from '@showtail/agent-traces/paths/hostHome';
 import { hookStatus } from '../hook/install.ts';
 import { switchState } from '../hook/switches.ts';
-import {
-  ADAPTERS,
-  INTEGRATIONS,
-  PLANNED,
-} from '../integrations/registry.ts';
+import { ADAPTERS, INTEGRATIONS, PLANNED } from '../integrations/registry.ts';
 import { gh, git, run } from '../util/exec.ts';
 import { TOOL_VERSION, BUILD_INFO, FROM_SOURCE } from '../version.ts';
 import { loadConfig, userConfigPath } from '../config.ts';
@@ -26,6 +22,34 @@ import { compareVersions } from '../update/version.ts';
 import { emit, type OutOpts } from './output.ts';
 import { nextStep, routeStatuses } from '../comic/routes.ts';
 import { resolveTarget, targetLine, type Target } from '../github/target.ts';
+
+import type { TraceAdapter } from '../trace/types.ts';
+import { collectionFailure, collectionIOError } from '../trace/collection.ts';
+
+/** A failing store must not discard diagnostics for other adapters. */
+export function adapterStatus(a: TraceAdapter) {
+  let home: string | undefined;
+  let sessions: number | undefined;
+  let unreadable: string | undefined;
+  try {
+    home = a.home();
+    sessions = home ? a.count() : undefined;
+    unreadable = home ? a.problem?.() : undefined;
+  } catch (e) {
+    const failure = collectionFailure(e)
+      ? e
+      : collectionIOError('COLLECTION_METADATA_FAILED', 'collection.doctor', e);
+    unreadable = failure.message;
+  }
+  return {
+    id: a.id,
+    label: a.label,
+    supported: true,
+    found: !!home,
+    sessions,
+    ...(unreadable ? { unreadable } : {}),
+  };
+}
 
 /**
  * Whether the signed-in gh account can push to this repo, so a 403 shows up
@@ -163,14 +187,24 @@ export function describeRuntime(
 export { skillInstalls };
 
 /** Pinned or listed genres awaiting conversion, and listed ids that name no genre here. */
-export function genreRotationReport(root?: string): { backlog: string[]; unknown: string[] } {
+export function genreRotationReport(root?: string): {
+  backlog: string[];
+  unknown: string[];
+} {
   const config = loadConfig(root);
   const catalog = loadGenreCatalog(root).genres;
-  const named = [...(config.genre && config.genre !== 'auto' ? [config.genre] : []), ...config.genres];
-  const backlog = [...new Set(named.flatMap((n) => {
-    const g = genreById(n, catalog);
-    return g?.status === 'backlog' ? [g.id] : [];
-  }))];
+  const named = [
+    ...(config.genre && config.genre !== 'auto' ? [config.genre] : []),
+    ...config.genres,
+  ];
+  const backlog = [
+    ...new Set(
+      named.flatMap((n) => {
+        const g = genreById(n, catalog);
+        return g?.status === 'backlog' ? [g.id] : [];
+      }),
+    ),
+  ];
   return { backlog, unknown: unknownGenres(config.genres, catalog) };
 }
 
@@ -225,20 +259,7 @@ export function doctorReport(cwd: string, opts: { probe?: boolean } = {}) {
   const ghAuth = ghV ? gh(cwd, ['auth', 'status']).ok : false;
   const top = git(cwd, ['rev-parse', '--show-toplevel']);
   const target: Target | undefined = top.ok && ghAuth ? resolveTarget(cwd) : undefined;
-  const agents = ADAPTERS.map((a) => {
-    const home = a.home();
-    const sessions = home ? a.count() : undefined;
-    // count() reads an unreadable store as empty; say so instead of "0 sessions".
-    const unreadable = home ? a.problem?.() : undefined;
-    return {
-      id: a.id,
-      label: a.label,
-      supported: true,
-      found: !!home,
-      sessions,
-      ...(unreadable ? { unreadable } : {}),
-    };
-  });
+  const agents = ADAPTERS.map(adapterStatus);
   const planned = PLANNED.map((p) => ({
     id: p.id,
     label: p.label,
@@ -503,9 +524,7 @@ export function doctorChecks(
     message: badGenres.length
       ? `skipped ${badGenres.length} genre file(s) with errors: ${badGenres.map((g) => g.path).join(', ')}`
       : 'genre files ok',
-    ...(badGenres.length
-      ? { fix: `tracetoon genre check ${badGenres[0]!.path}` }
-      : {}),
+    ...(badGenres.length ? { fix: `tracetoon genre check ${badGenres[0]!.path}` } : {}),
   });
   const rotation = report.genreRotation;
   if (rotation?.unknown.length)
@@ -577,8 +596,12 @@ export function doctor(
             (i) =>
               `skill for ${i.agent}: different or unknown build (run tracetoon update to bring runtime and skill together)`,
           ),
-        ...report.prHook.filter((h) => h.problem).map((h) => `${h.label} PR hook: ${h.problem}`),
-        report.evidenceGraph.ok ? '' : `evidence graph unavailable: ${report.evidenceGraph.reason}`,
+        ...report.prHook
+          .filter((h) => h.problem)
+          .map((h) => `${h.label} PR hook: ${h.problem}`),
+        report.evidenceGraph.ok
+          ? ''
+          : `evidence graph unavailable: ${report.evidenceGraph.reason}`,
         report.skillFiles
           ? ''
           : 'no Tracetoon skill folder matches this runtime (run tracetoon setup)',
@@ -697,7 +720,8 @@ export function doctor(
     else if (!ghAuth) lines.push('Run `gh auth login` to let Tracetoon post PRs.');
     // For you, not for your agent to act on: Tracetoon never writes permission rules.
     const permission = full.checks.find((c) => c.id === 'review-permission');
-    if (permission) lines.push(`note for you: ${permission.message}`, `  ${permission.fix}`);
+    if (permission)
+      lines.push(`note for you: ${permission.message}`, `  ${permission.fix}`);
     return lines.join('\n');
   });
   const unknown = report.unknownRecordTypes ?? {};

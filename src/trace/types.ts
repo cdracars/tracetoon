@@ -1,3 +1,4 @@
+import type { CollectionBudget } from './collection.ts';
 /** Normalized, agent-neutral view of what happened in an agent session. */
 
 /**
@@ -98,6 +99,8 @@ export type RecordKind = TraceRecord['kind'];
 
 /** A session log found on disk, before it is fully read. */
 export interface SessionRef {
+  /** Exact routing also skips unrelated title indexes. */
+  scoped?: boolean;
   agent: AgentId;
   sessionId: string;
   path: string;
@@ -135,6 +138,10 @@ export interface TraceSession {
 }
 
 export interface DiscoverQuery {
+  /** Explicit Codex paths bypass all store enumeration, without changing host roots. */
+  sessionFiles?: string[];
+  collection?: CollectionBudget;
+  onOmission?: (error: Error) => void;
   /** Local metadata cache, normally under this worktree's git directory. */
   cacheDir?: string;
   /** The active host transcript is always inspected, even with stale timestamps. */

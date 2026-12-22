@@ -1,4 +1,5 @@
 /** Output helpers: every command can print JSON (`--json`) for the skill to parse. */
+import { collectionFailure } from '../trace/collection.ts';
 import { errorCodeInfo } from './exitCodes.ts';
 
 export interface OutOpts {
@@ -99,6 +100,7 @@ export function errorEnvelope(e: unknown): {
   schemaVersion: number;
   error: string;
   errorCode: string;
+  stage?: string;
   fix?: string;
   retryable: boolean;
   humanRequired: boolean;
@@ -106,13 +108,16 @@ export function errorEnvelope(e: unknown): {
   const err = e as Partial<UserError> & { message?: string };
   const message = String(err?.message ?? e);
   const own = err?.isUserError ? err : undefined;
-  const code = own?.code || KNOWN.find(([re]) => re.test(message))?.[1];
+  const collection = collectionFailure(e) ? e : undefined;
+  const code =
+    collection?.code || own?.code || KNOWN.find(([re]) => re.test(message))?.[1];
   const info = code ? errorCodeInfo(code) : undefined;
   const fix = own?.fix || info?.fix;
   return {
     schemaVersion: SCHEMA_VERSION,
     error: message,
     errorCode: code ?? 'ERROR',
+    ...(collection ? { stage: collection.stage } : {}),
     ...(fix ? { fix } : {}),
     retryable: own?.retryable ?? info?.retryable ?? false,
     humanRequired: own?.humanRequired ?? info?.humanRequired ?? false,

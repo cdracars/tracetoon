@@ -76,6 +76,134 @@ export interface ErrorCode {
 
 /** `errorCode` values in `--json` errors. Codes are stable; new ones may be added. */
 export const ERROR_CODES: ErrorCode[] = [
+  {
+    code: 'COLLECTION_WORKER_SIGNAL',
+    exit: 1,
+    meaning:
+      'The collection child exited on an external signal; the signal is preserved without guessing its cause',
+    fix: 'Inspect the native signal and host receipt. Preserve collection as incomplete.',
+  },
+  {
+    code: 'COLLECTION_INPUT_LIMIT',
+    exit: 1,
+    meaning: 'Session physical input exceeds the per-file limit',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_DECODE_LIMIT',
+    exit: 1,
+    meaning: 'Decoded session exceeds the per-file limit',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_DECODE_FAILED',
+    exit: 1,
+    meaning: 'Compressed session could not be decoded',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_ZSTD_UNAVAILABLE',
+    exit: 1,
+    meaning: 'Runtime has no Zstandard decoder',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_FILE_LIMIT',
+    exit: 1,
+    meaning: 'Discovery entry or inspection budget exhausted',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_BYTE_LIMIT',
+    exit: 1,
+    meaning: 'Discovery byte budget exhausted',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_TIME_LIMIT',
+    exit: 1,
+    meaning: 'Cooperative discovery deadline exhausted',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_RETAINED_LIMIT',
+    exit: 1,
+    meaning: 'Session retention budget exhausted',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_TOKEN_LIMIT',
+    exit: 1,
+    meaning: 'Session metadata token budget exhausted',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_FILE_CHANGED',
+    exit: 1,
+    meaning: 'Session changed while being inspected',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_FILE_TYPE',
+    exit: 1,
+    meaning: 'Selected session is not a regular file',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_FILE_UNAVAILABLE',
+    exit: 1,
+    meaning: 'Selected session file is unavailable',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_DISCOVERY_READ_FAILED',
+    exit: 1,
+    meaning: 'Session discovery read failed; native error remains in the message',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_DIRECTORY_READ_FAILED',
+    exit: 1,
+    meaning: 'Session directory enumeration failed',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_METADATA_FAILED',
+    exit: 1,
+    meaning: 'Session metadata could not be read',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_SUPERVISOR_TIMEOUT',
+    exit: 1,
+    meaning: 'CLI preparation deadline exhausted',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_MEMORY_LIMIT',
+    exit: 1,
+    meaning: 'Linux process-tree memory threshold reached',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_CANCELLED',
+    exit: 1,
+    meaning: 'Caller cancelled collection',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_OUTPUT_LIMIT',
+    exit: 1,
+    meaning: 'CLI child output exceeded its limit',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+  {
+    code: 'COLLECTION_SPAWN_FAILED',
+    exit: 1,
+    meaning: 'CLI collection child could not start',
+    fix: 'Use a bounded --session-file scope or an authorized ordinary draft with collection marked incomplete. Preserve the failing stage and existing evidence.',
+  },
+
   { code: 'ERROR', exit: 1, meaning: 'Any error without a more specific code' },
   {
     code: 'USAGE',

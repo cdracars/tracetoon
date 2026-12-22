@@ -15,16 +15,10 @@
  * merged findings list (review-findings-merged.md).
  */
 import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { codexBin, codexHome, emptyMcpConfig, runCli } from '../comic/providers.ts';
+import { codexRolloutFiles, readCodexRollout } from '../integrations/registry.ts';
 import { hostAgent } from '../util/host.ts';
 import {
   FINDING_KINDS,
@@ -197,32 +191,6 @@ export function extractJson(text: string): unknown {
   throw new Error('the reply is not a JSON object');
 }
 
-/** Every rollout file under a sessions folder. */
-function rolloutFiles(dir: string): string[] {
-  const out: string[] = [];
-  const walk = (d: string, depth: number) => {
-    let names: string[];
-    try {
-      names = readdirSync(d);
-    } catch {
-      return;
-    }
-    for (const n of names) {
-      const p = join(d, n);
-      let st;
-      try {
-        st = statSync(p);
-      } catch {
-        continue;
-      }
-      if (st.isDirectory() && depth < 4) walk(p, depth + 1);
-      else if (st.isFile() && /^rollout-.*\.jsonl$/.test(n)) out.push(p);
-    }
-  };
-  walk(dir, 0);
-  return out;
-}
-
 /**
  * The model a rollout's own thread ran on: the last `turn_context` model that
  * is not replayed parent history, else `thread_settings_applied`, else the
@@ -275,13 +243,13 @@ export function verifiedSessionModel(sessionId: string): {
   rollout?: string;
   model: string | null;
 } {
-  const files = rolloutFiles(join(codexHome(), 'sessions'));
+  const files = codexRolloutFiles(join(codexHome(), 'sessions'), 4);
   // Rollout names end in the session id; fall back to each file's session_meta.
   const named = files.filter((f) => f.includes(sessionId));
   for (const f of [...named, ...files.filter((f) => !named.includes(f))]) {
     let text: string;
     try {
-      text = readFileSync(f, 'utf8');
+      text = readCodexRollout(f);
     } catch {
       continue;
     }

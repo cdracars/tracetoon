@@ -82,14 +82,16 @@ import {
 } from '../contribution/reviewPlan.ts';
 
 export interface ScanOpts extends OutOpts {
+  sessionFile?: string[];
   base?: string;
   offline?: boolean;
 }
 
 export function scanCmd(cwd: string, opts: ScanOpts): void {
-  const { truth, matches, unreadable } = scan(cwd, {
+  const { truth, matches, unreadable, collection } = scan(cwd, {
     base: opts.base,
     noGh: opts.offline,
+    sessionFile: opts.sessionFile,
   });
   const rows = matches.map((m) => ({
     session: m.session.sessionId,
@@ -106,6 +108,7 @@ export function scanCmd(cwd: string, opts: ScanOpts): void {
       head: truth.head,
       base: truth.base,
       commits: truth.commits.length,
+      collection,
       sessions: rows,
       ...(unreadable.length ? { unreadable } : {}),
     },
@@ -170,15 +173,25 @@ export function storedBase(cwd: string, runId: string): string | undefined {
   }
 }
 
+function storedSessionFiles(cwd: string, runId?: string): string[] | undefined {
+  if (!runId) return undefined;
+  const run = findRun(repository(cwd).stateDir, runId);
+  return readJson<{ sessionFile?: string[] }>(run, 'session-selection.json')?.sessionFile;
+}
+
 export function digestCmd(
   cwd: string,
   opts: DigestOpts,
   shared?: ScanResult,
   display = true,
 ) {
-  const { truth, matches, unreadable } =
+  const { truth, matches, unreadable, collection } =
     shared ??
-    scan(cwd, { base: opts.base ?? (opts.run ? storedBase(cwd, opts.run) : undefined), noGh: opts.offline });
+    scan(cwd, {
+      base: opts.base ?? (opts.run ? storedBase(cwd, opts.run) : undefined),
+      noGh: opts.offline,
+      sessionFile: opts.sessionFile ?? storedSessionFiles(cwd, opts.run),
+    });
   let layout;
   let search;
   try {
@@ -199,6 +212,7 @@ export function digestCmd(
     'session-selection.json',
   );
   const build = {
+    sessionFile: opts.sessionFile ?? storedSessionFiles(cwd, opts.run),
     include: opts.include ?? selected?.include,
     exclude: opts.exclude ?? selected?.exclude,
   };
@@ -285,13 +299,18 @@ export function digestCmd(
     saveTask(run, task);
   }
   writeJson(run, 'session-selection.json', build);
+  if (collection) writeJson(run, 'collection.json', collection);
   const path = writeJson(run, 'digest.json', digest);
   writeJson(run, 'digest-full.json', full);
   saveGraph(run, graph);
   let brief: string | undefined;
   try {
     brief = graph.graph
-      ? graphBrief(graph.graph, { layout: runLayout(run), strict: true, release: runRelease(run) })
+      ? graphBrief(graph.graph, {
+          layout: runLayout(run),
+          strict: true,
+          release: runRelease(run),
+        })
       : undefined;
   } catch (e) {
     // A brief that silently goes missing leaves the drafter without evidence.
@@ -310,6 +329,7 @@ export function digestCmd(
         run: run.id,
         runDir: run.dir,
         digestPath: path,
+        collection,
         evidenceNotesPath: join(run.dir, 'evidence-notes.md'),
         sessions: digest.sessions.map((s) => ({
           ref: s.ref,
@@ -348,6 +368,7 @@ export function digestCmd(
     graph: graph.graph,
     brief,
     unreadable: unreadableNotes,
+    collection,
   };
 }
 
@@ -378,7 +399,11 @@ export function contextCmd(
   prepared?: { truth: PrTruth; run: Run },
   display = true,
 ) {
-  let truth = prepared?.truth ?? prTruth(cwd, { noGh: opts.offline });
+  let truth =
+    prepared?.truth ??
+    prTruth(cwd, {
+      noGh: opts.offline,
+    });
   let run;
   if (prepared) run = prepared.run;
   else if (opts.run) run = findRun(truth.stateDir, opts.run);
@@ -392,7 +417,10 @@ export function contextCmd(
   assertRunOwner(run, truth.toplevel, truth.head);
   const digest = readJson<TraceDigest>(run, 'digest.json');
   if (digest?.pr.base && digest.pr.base !== truth.base)
-    truth = prTruth(cwd, { base: digest.pr.base, noGh: opts.offline });
+    truth = prTruth(cwd, {
+      base: digest.pr.base,
+      noGh: opts.offline,
+    });
   const contribution = writeResearchPacket(run, truth, opts.offline);
   const template = findPrTemplate(truth.toplevel);
   const policy = detectAiPolicy(truth.toplevel);
@@ -406,7 +434,10 @@ export function contextCmd(
   // This PR's own earlier comic isn't history: a refresh keeps its genre instead.
   const history =
     config.comic !== 'off'
-      ? comicHistory(truth, { offline: opts.offline, ...(truth.pr ? { exclude: truth.pr.number } : {}) })
+      ? comicHistory(truth, {
+          offline: opts.offline,
+          ...(truth.pr ? { exclude: truth.pr.number } : {}),
+        })
       : [];
   const recent = history.slice(0, 5);
   const recentGenres = recent.flatMap((c) => (c.genre ? [c.genre] : []));
@@ -420,12 +451,19 @@ export function contextCmd(
     pinned: pinnedGenre,
     catalog,
     allowed: config.genres,
-    ...(typeof previousGenre === 'string' && previousGenre.trim() ? { keep: previousGenre } : {}),
+    ...(typeof previousGenre === 'string' && previousGenre.trim()
+      ? { keep: previousGenre }
+      : {}),
     recentMemes: recent.flatMap((c) => (c.meme ? [c.meme] : [])),
     recentLeads: recent.flatMap((c) => (c.lead ? [c.lead] : [])),
     history,
     // What the change is about, so a genre's staple offer can match it (staples.json topics).
-    prText: [truth.pr?.title, truth.pr?.body, ...truth.commits.map((c) => c.subject), ...truth.files.map((f) => f.path.replace(/[/._-]+/g, ' '))]
+    prText: [
+      truth.pr?.title,
+      truth.pr?.body,
+      ...truth.commits.map((c) => c.subject),
+      ...truth.files.map((f) => f.path.replace(/[/._-]+/g, ' ')),
+    ]
       .filter(Boolean)
       .join('\n')
       .slice(0, 20_000),
@@ -551,14 +589,28 @@ function collectReleaseEvidence(
   }
   if (opts.kind !== 'release')
     throw new UserError(`Unknown --kind "${opts.kind}": use pr or release.`);
-  const l = releaseListing(cwd, { since: opts.since, to: truth.mergeBase, offline: opts.offline });
-  saveRelease(run, { range: l.range, prs: l.prs, groups: l.groups, direct: l.direct, warnings: l.warnings });
+  const l = releaseListing(cwd, {
+    since: opts.since,
+    to: truth.mergeBase,
+    offline: opts.offline,
+  });
+  saveRelease(run, {
+    range: l.range,
+    prs: l.prs,
+    groups: l.groups,
+    direct: l.direct,
+    warnings: l.warnings,
+  });
 }
 
 /** A version-bump commit ("Prepare 1.2.0", "Release v2.0.0"): suggest a release run. */
-const RELEASE_SUBJECT = /^(?:prepare|release|bump(?: the)? version(?: to)?)\b.*\bv?\d+\.\d+\.\d+/i;
+const RELEASE_SUBJECT =
+  /^(?:prepare|release|bump(?: the)? version(?: to)?)\b.*\bv?\d+\.\d+\.\d+/i;
 
-export function releaseHint(commits: { subject: string }[], run: string): string | undefined {
+export function releaseHint(
+  commits: { subject: string }[],
+  run: string,
+): string | undefined {
   const c = commits.find((x) => RELEASE_SUBJECT.test(x.subject));
   return c
     ? `This looks like a release PR ("${c.subject}"): to describe it from the pull requests it ships rather than this session, prepare again with \`--kind release --run ${run}\` (add \`--since <tag>\` if the previous release has no version tag).`
@@ -616,14 +668,14 @@ export function graphNext(
   const review = handBack
     ? handBack
     : drafterComic && tracetoonReview
-    ? `start BOTH ${reviewRunAll} and ${drafterComic} at the same time: ${PARALLEL_RULE[as!.host]}. When both have exited, ${onePass}`
-    : tracetoonReview
-    ? `${reviewRunAll.replace(/\)$/, `; ${BLOCKING_RULE})`)}; ${onePass}`
-    : !enforced
-      ? `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); one fresh independent reviewer (not a fork) gets review-packet.md plus references/reviewer-lean.md and writes review-findings.json; \`tracetoon review import --run ${run} --agent-id <its id>\`; one correction round, then ${recheckStep(run, plan)}`
-      : plan.lenses.length
-        ? `finish writes one packet per lens ${plan.lenses.join(', ')} (\`tracetoon review-packet --lean --lens <lens> --run ${run}\`)${requiredPasses(plan) > plan.lenses.length ? ' and review-packet.md' : ''}; start one fresh reviewer per lens${requiredPasses(plan) > plan.lenses.length ? ` and ${requiredPasses(plan) - plan.lenses.length} general reviewer(s) (review-packet.md)` : ''} IN PARALLEL (all in one message; Claude Code: foreground Agent calls, never run_in_background, and don't end the turn until they return)${settings} (packet plus references/reviewer-lens-<lens>.md); import each with \`tracetoon review import --run ${run} --lens <lens> --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`
-        : `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); ${requiredPasses(plan)} fresh reviewer pass(es), each a NEW reviewer${settings} (packet plus references/reviewer-lean.md)${requiredPasses(plan) > 1 ? ', all started in one message' : ''}; import each with \`tracetoon review import --run ${run} --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`;
+      ? `start BOTH ${reviewRunAll} and ${drafterComic} at the same time: ${PARALLEL_RULE[as!.host]}. When both have exited, ${onePass}`
+      : tracetoonReview
+        ? `${reviewRunAll.replace(/\)$/, `; ${BLOCKING_RULE})`)}; ${onePass}`
+        : !enforced
+          ? `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); one fresh independent reviewer (not a fork) gets review-packet.md plus references/reviewer-lean.md and writes review-findings.json; \`tracetoon review import --run ${run} --agent-id <its id>\`; one correction round, then ${recheckStep(run, plan)}`
+          : plan.lenses.length
+            ? `finish writes one packet per lens ${plan.lenses.join(', ')} (\`tracetoon review-packet --lean --lens <lens> --run ${run}\`)${requiredPasses(plan) > plan.lenses.length ? ' and review-packet.md' : ''}; start one fresh reviewer per lens${requiredPasses(plan) > plan.lenses.length ? ` and ${requiredPasses(plan) - plan.lenses.length} general reviewer(s) (review-packet.md)` : ''} IN PARALLEL (all in one message; Claude Code: foreground Agent calls, never run_in_background, and don't end the turn until they return)${settings} (packet plus references/reviewer-lens-<lens>.md); import each with \`tracetoon review import --run ${run} --lens <lens> --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`
+            : `finish writes review-packet.md (\`tracetoon review-packet --lean --run ${run}\`); ${requiredPasses(plan)} fresh reviewer pass(es), each a NEW reviewer${settings} (packet plus references/reviewer-lean.md)${requiredPasses(plan) > 1 ? ', all started in one message' : ''}; import each with \`tracetoon review import --run ${run} --agent-id <its id>${flags}\`; then \`tracetoon review merge --run ${run}\` and ${onePass}`;
   const opening = as
     ? `You draft title.txt and body.md in the run folder from the evidence brief (at the end of this packet; \`tracetoon query brief --run ${run}\` prints it again) and the patch.`
     : `take the reviewed brief path (SKILL step 2b): draft title.txt and body.md yourself from the evidence brief (\`tracetoon query brief --run ${run}\`) and the patch.`;
@@ -653,6 +705,7 @@ export function prepareCmd(cwd: string, given: DigestOpts & PlanOptions) {
   const shared = scan(cwd, {
     base: given.base ?? (given.run ? storedBase(cwd, given.run) : undefined),
     noGh: given.offline,
+    sessionFile: given.sessionFile ?? storedSessionFiles(cwd, given.run),
   });
   // Unset options default to the skill's own variant lines, so a configured
   // reviewer plan or brief layout holds even when the agent doesn't pass it.
@@ -765,10 +818,16 @@ export function prepareCmd(cwd: string, given: DigestOpts & PlanOptions) {
     drafterPath = join(prepared.run.dir, DRAFTER_PACKET);
     writeFileSync(
       drafterPath,
-      drafterPacket(paths, graphNext(prepared.run.id, plan, comic, { role: 'drafter', host }, isRelease), prepared.brief!),
+      drafterPacket(
+        paths,
+        graphNext(prepared.run.id, plan, comic, { role: 'drafter', host }, isRelease),
+        prepared.brief!,
+      ),
       'utf8',
     );
-    const drafterEffort = resolveDrafterEffort((opts as { drafterEffort?: unknown }).drafterEffort);
+    const drafterEffort = resolveDrafterEffort(
+      (opts as { drafterEffort?: unknown }).drafterEffort,
+    );
     writeJson(prepared.run, DRAFTER_FILE, {
       v: 1,
       host,
@@ -798,6 +857,8 @@ export function prepareCmd(cwd: string, given: DigestOpts & PlanOptions) {
       ...(drafterPath ? { drafter: { model: drafterModel, packet: drafterPath } } : {}),
       ...(planEnforced(plan) ? { reviewPlan: plan } : {}),
       runDir: prepared.run.dir,
+      collection: prepared.collection,
+      collectionPath: join(prepared.run.dir, 'collection.json'),
       rolePackets: join(prepared.run.dir, 'role-packets.json'),
       digestPath: join(prepared.run.dir, 'digest.json'),
       contextPath: join(prepared.run.dir, 'context.json'),

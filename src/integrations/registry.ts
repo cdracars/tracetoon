@@ -25,6 +25,12 @@ import { integration as amp } from './amp/index.ts';
 import { integration as zed } from './zed/index.ts';
 import { integration as warp } from './warp/index.ts';
 
+// Reviewer verification uses the same file selection and decoding as discovery.
+export {
+  rolloutFiles as codexRolloutFiles,
+  readRollout as readCodexRollout,
+} from './codex/rollouts.ts';
+
 /** In display order. Hook targets, skill installs and doctor follow it. */
 export const INTEGRATIONS: readonly Integration[] = [
   claude,

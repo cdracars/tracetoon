@@ -1,4 +1,6 @@
 #!/usr/bin/env bun
+import { superviseCollection } from './trace/supervise.ts';
+import { selfProgram } from './util/userCommand.ts';
 import { writeFileSync } from 'node:fs';
 import { argvWantsJson, buildProgram } from './program.ts';
 import { errorEnvelope, exitCodeOf } from './commands/output.ts';
@@ -11,7 +13,12 @@ import { withGitAnswers } from './util/exec.ts';
 import { isShim, shimMain } from './util/shShim.ts';
 import { gitUsrBin, windowsReg } from './hook/windowsSh.ts';
 import { join } from 'node:path';
-import { acquireRunLock, captureOutput, lockTarget, releaseRunLock } from './workflow/runLock.ts';
+import {
+  acquireRunLock,
+  captureOutput,
+  lockTarget,
+  releaseRunLock,
+} from './workflow/runLock.ts';
 
 // Started as sh.exe: Tracetoon's sh shim for Goose hooks (src/util/shShim.ts).
 if (isShim()) {
@@ -21,6 +28,59 @@ if (isShim()) {
   });
   await new Promise<void>((done) => process.stdout.write('', () => done()));
   process.exit(code);
+}
+
+// Only the outer command owns cancellation and resource supervision. The worker
+// marker is removed before any external tools inherit its environment.
+const collectionWorker = process.env.TRACETOON_COLLECTION_WORKER === '1';
+delete process.env.TRACETOON_COLLECTION_WORKER;
+const collectionCommand = process.argv.slice(2).find((a) => !a.startsWith('-'));
+if (
+  !collectionWorker &&
+  ['scan', 'digest', 'prepare'].includes(collectionCommand ?? '')
+) {
+  const cancel = new AbortController();
+  const stop = () => cancel.abort();
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  const outcome = await superviseCollection(
+    [...selfProgram(), ...process.argv.slice(2)],
+    { signal: cancel.signal },
+  );
+  process.removeListener('SIGINT', stop);
+  process.removeListener('SIGTERM', stop);
+  if (outcome.errorCode) {
+    const error = {
+      schemaVersion: 1,
+      errorCode: outcome.errorCode,
+      stage: outcome.stage,
+      error: 'Collection stopped before completion. Existing runs were preserved.',
+      complete: false,
+      nativeExit: outcome.nativeExit,
+      signal: outcome.signal,
+      fix: 'Use --session-file with a bounded Codex session, or prepare an ordinary draft from the final diff and existing validation evidence. Do not claim a collection pass.',
+      retryable: false,
+      humanRequired: false,
+    };
+    if (argvWantsJson(process.argv)) process.stdout.write(JSON.stringify(error) + '\n');
+    else
+      process.stderr.write(
+        `${error.errorCode} [${error.stage}]: ${error.error} ${error.fix}\n`,
+      );
+  } else {
+    process.stdout.write(outcome.stdout);
+    process.stderr.write(outcome.stderr);
+  }
+  await new Promise<void>((done) => process.stdout.write('', () => done()));
+  await new Promise<void>((done) => process.stderr.write('', () => done()));
+  const supervisedExitFile = process.env.TRACETOON_EXIT_FILE;
+  if (supervisedExitFile)
+    try {
+      writeFileSync(supervisedExitFile, String(outcome.exitCode));
+    } catch {
+      /* test aid */
+    }
+  process.exit(outcome.exitCode);
 }
 
 const cwd = process.cwd();
